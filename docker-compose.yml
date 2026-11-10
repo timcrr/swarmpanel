@@ -1,6 +1,6 @@
 services:
   mongo:
-    image: ${MONGO_IMAGE:-mongodb/mongodb-community-server:9.0-ubuntu2204-slim}
+    image: ${MONGO_IMAGE:-mongodb/mongodb-community-server:9.0-ubi9-slim}
     container_name: ${MONGO_CONTAINER:-swarmpanel-mongodb}
     command: ["--auth"]
     restart: unless-stopped
@@ -8,6 +8,8 @@ services:
       - "${MONGO_PORT:-27017}:27017"
     volumes:
       - mongo_data:/data/db
+    environment:
+      GLIBC_TUNABLES: glibc.pthread.rseq=1
     healthcheck:
       test: ["CMD-SHELL", "mongosh --quiet --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1"]
       interval: 5s
