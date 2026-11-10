@@ -1,0 +1,198 @@
+import { browser } from '$app/environment';
+import { goto } from '$app/navigation';
+
+const base = import.meta.env.DEV
+  ? import.meta.env.VITE_API_BASE || 'http://localhost:8080'
+  : '';
+
+const TOKEN_KEY = 'sp_token';
+
+export function getToken(): string | null {
+  if (!browser) return null;
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setToken(token: string) {
+  if (browser) localStorage.setItem(TOKEN_KEY, token);
+}
+
+export function clearToken() {
+  if (browser) localStorage.removeItem(TOKEN_KEY);
+}
+
+export function mediaUrl(id: string): string {
+  return `${base}/api/contents/${id}/media?token=${encodeURIComponent(getToken() ?? '')}`;
+}
+
+async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers || {});
+  const token = getToken();
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const response = await fetch(base + path, { ...options, headers });
+
+  if (response.status === 401) {
+    clearToken();
+    if (browser && !location.pathname.startsWith('/login')) {
+      goto('/login');
+    }
+    throw new Error('Unauthorized');
+  }
+
+  if (response.status === 204) return null as T;
+
+  const text = await response.text();
+  let data: any = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+
+  if (!response.ok) {
+    const message =
+      typeof data === 'string'
+        ? data
+        : data?.error?.message || data?.error || data?.message || `HTTP ${response.status}`;
+    throw new Error(message);
+  }
+  return data as T;
+}
+
+export type Status =
+  | 'available'
+  | 'reserved'
+  | 'used'
+  | 'dead'
+  | 'online'
+  | 'offline'
+  | 'disabled'
+  | 'in_progress'
+  | 'completed'
+  | 'failed'
+  | 'expired'
+  | 'cancelled';
+
+export interface LinkItem {
+  _id: string;
+  url: string;
+  status: Status;
+  created_at: string;
+}
+
+export interface ContentItem {
+  _id: string;
+  kind: 'text' | 'image';
+  text?: string | null;
+  filename?: string | null;
+  mime?: string | null;
+  status: Status;
+  created_at: string;
+}
+
+export interface MachineItem {
+  _id: string;
+  name: string;
+  status: Status;
+  vk_user_id?: number | null;
+  screen_name?: string | null;
+  last_seen_at?: string | null;
+  completed: number;
+  failed: number;
+  created_at: string;
+}
+
+export interface AssignmentItem {
+  _id: string;
+  machine_name: string;
+  link_url: string;
+  content_kind: string;
+  content_preview: string;
+  status: Status;
+  created_at: string;
+  finished_at?: string | null;
+  error?: string | null;
+}
+
+export interface Stats {
+  links: { available: number; reserved: number; used: number; dead: number };
+  contents: { available: number; reserved: number; used: number };
+  machines: { online: number; offline: number; disabled: number };
+  assignments: { in_progress: number; completed: number; failed: number; expired: number };
+}
+
+export const api = {
+  login: (username: string, password: string) =>
+    request<{ token: string; username: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password })
+    }),
+  me: () => request<{ username: string }>('/api/me'),
+  logout: () => request<null>('/api/auth/logout', { method: 'POST' }),
+
+  stats: () => request<Stats>('/api/stats'),
+
+  links: () => request<LinkItem[]>('/api/links'),
+  addLink: (url: string) =>
+    request<LinkItem>('/api/links', { method: 'POST', body: JSON.stringify({ url }) }),
+  importLinks: (urls: string[]) =>
+    request<{ inserted: number; skipped: number }>('/api/links/import', {
+      method: 'POST',
+      body: JSON.stringify({ urls })
+    }),
+  updateLink: (id: string, url: string) =>
+    request<LinkItem>(`/api/links/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ url })
+    }),
+  deleteLink: (id: string) => request<null>(`/api/links/${id}`, { method: 'DELETE' }),
+
+  contents: () => request<ContentItem[]>('/api/contents'),
+  addContent: (form: FormData) =>
+    request<ContentItem>('/api/contents', { method: 'POST', body: form }),
+  updateContent: (id: string, form: FormData) =>
+    request<ContentItem>(`/api/contents/${id}/edit`, { method: 'POST', body: form }),
+  deleteContent: (id: string) => request<null>(`/api/contents/${id}`, { method: 'DELETE' }),
+
+  machines: () => request<MachineItem[]>('/api/machines'),
+  createMachine: (name: string | null, access_token: string) =>
+    request<{ machine: MachineItem }>('/api/machines', {
+      method: 'POST',
+      body: JSON.stringify({ name: name || null, access_token })
+    }),
+  rotateMachine: (id: string, access_token: string) =>
+    request<{ machine: MachineItem }>(`/api/machines/${id}/rotate`, {
+      method: 'POST',
+      body: JSON.stringify({ access_token })
+    }),
+  toggleMachine: (id: string) =>
+    request<MachineItem>(`/api/machines/${id}/toggle`, { method: 'POST' }),
+  deleteMachine: (id: string) => request<null>(`/api/machines/${id}`, { method: 'DELETE' }),
+
+  setLinkStatus: (id: string, status: Status) =>
+    request<LinkItem>(`/api/links/${id}/status`, {
+      method: 'POST',
+      body: JSON.stringify({ status })
+    }),
+  setContentStatus: (id: string, status: Status) =>
+    request<ContentItem>(`/api/contents/${id}/status`, {
+      method: 'POST',
+      body: JSON.stringify({ status })
+    }),
+
+  settings: () => request<{ reset_after_secs: number }>('/api/settings'),
+  updateSettings: (reset_after_secs: number) =>
+    request<{ reset_after_secs: number }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ reset_after_secs })
+    }),
+
+  assignments: () => request<AssignmentItem[]>('/api/assignments'),
+  releaseAssignment: (id: string) =>
+    request<null>(`/api/assignments/${id}/release`, { method: 'POST' })
+};

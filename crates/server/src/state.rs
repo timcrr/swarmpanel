@@ -1,0 +1,115 @@
+use std::sync::{atomic::AtomicI64, Arc};
+
+use mongodb::{bson::doc, Database};
+
+use crate::config::Config;
+use crate::models::{Assignment, Content, Link, Machine, RevokedToken, Settings};
+
+pub struct AppState {
+    pub cfg: Config,
+    pub links: mongodb::Collection<Link>,
+    pub contents: mongodb::Collection<Content>,
+    pub machines: mongodb::Collection<Machine>,
+    pub assignments: mongodb::Collection<Assignment>,
+    pub settings: mongodb::Collection<Settings>,
+    pub revoked_tokens: mongodb::Collection<RevokedToken>,
+    pub reset_after_secs: AtomicI64,
+}
+
+pub type SharedState = Arc<AppState>;
+
+impl AppState {
+    pub fn new(cfg: Config, db: Database) -> Self {
+        Self {
+            links: db.collection("links"),
+            contents: db.collection("contents"),
+            machines: db.collection("machines"),
+            assignments: db.collection("assignments"),
+            settings: db.collection("settings"),
+            revoked_tokens: db.collection("revoked_tokens"),
+            reset_after_secs: AtomicI64::new(0),
+            cfg,
+        }
+    }
+}
+
+pub async fn init_indexes(state: &AppState) -> anyhow::Result<()> {
+    use mongodb::{options::IndexOptions, IndexModel};
+
+    let unique = |keys: mongodb::bson::Document| {
+        IndexModel::builder()
+            .keys(keys)
+            .options(IndexOptions::builder().unique(true).build())
+            .build()
+    };
+
+    state.links.create_index(unique(doc! { "url": 1 })).await?;
+    state
+        .links
+        .create_index(IndexModel::builder().keys(doc! { "status": 1 }).build())
+        .await?;
+
+    state
+        .contents
+        .create_index(IndexModel::builder().keys(doc! { "status": 1 }).build())
+        .await?;
+    state
+        .contents
+        .create_index(unique(doc! { "hash": 1 }))
+        .await?;
+
+    state
+        .machines
+        .create_index(unique(doc! { "token_hash": 1 }))
+        .await?;
+
+    // Older versions allowed only one active assignment per machine.
+    let _ = state
+        .assignments
+        .drop_index("one_active_assignment_per_machine")
+        .await;
+    state
+        .assignments
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! { "machine_id": 1, "status": 1 })
+                .build(),
+        )
+        .await?;
+    state
+        .assignments
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! { "status": 1, "lease_expires_at": 1 })
+                .build(),
+        )
+        .await?;
+    state
+        .assignments
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! { "created_at": -1 })
+                .build(),
+        )
+        .await?;
+
+    state
+        .revoked_tokens
+        .create_index(unique(doc! { "token_hash": 1 }))
+        .await?;
+    state
+        .revoked_tokens
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! { "expires_at": 1 })
+                .options(
+                    IndexOptions::builder()
+                        .expire_after(std::time::Duration::from_secs(0))
+                        .build(),
+                )
+                .build(),
+        )
+        .await?;
+
+    Ok(())
+}

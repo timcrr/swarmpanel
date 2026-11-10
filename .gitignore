@@ -1,0 +1,14 @@
+target/
+README.md
+.env
+.env.example
+
+# frontend
+web/node_modules/
+web/.svelte-kit/
+web/build/
+web/.env
+
+# runtime data
+data/
+*.log

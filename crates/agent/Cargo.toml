@@ -1,0 +1,14 @@
+[package]
+name = "swarm-agent"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+swarm-shared = { path = "../shared" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true
+dotenvy = "0.15"

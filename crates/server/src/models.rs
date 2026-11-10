@@ -1,0 +1,107 @@
+use mongodb::bson::oid::ObjectId;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Link {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub url: String,
+    pub status: String,
+    #[serde(default)]
+    pub reserved_by: Option<ObjectId>,
+    #[serde(default)]
+    pub reserved_at: Option<String>,
+    #[serde(default)]
+    pub assignment_id: Option<ObjectId>,
+    #[serde(default)]
+    pub used_at: Option<i64>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Content {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub kind: String,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub mime: Option<String>,
+    #[serde(default)]
+    pub storage_path: Option<String>,
+    #[serde(default)]
+    pub hash: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub reserved_by: Option<ObjectId>,
+    #[serde(default)]
+    pub reserved_at: Option<String>,
+    #[serde(default)]
+    pub assignment_id: Option<ObjectId>,
+    #[serde(default)]
+    pub used_at: Option<i64>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevokedToken {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub token_hash: String,
+    pub expires_at: mongodb::bson::DateTime,
+    pub revoked_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub reset_after_secs: i64,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Machine {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub name: String,
+    pub token_hash: String,
+    pub status: String,
+    #[serde(default)]
+    pub vk_user_id: Option<i64>,
+    #[serde(default)]
+    pub screen_name: Option<String>,
+    #[serde(default)]
+    pub last_seen_at: Option<String>,
+    #[serde(default)]
+    pub current_assignment_id: Option<ObjectId>,
+    #[serde(default)]
+    pub completed: i64,
+    #[serde(default)]
+    pub failed: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Assignment {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub machine_id: ObjectId,
+    pub machine_name: String,
+    pub link_id: ObjectId,
+    pub link_url: String,
+    pub content_id: ObjectId,
+    pub content_kind: String,
+    pub content_preview: String,
+    pub status: String,
+    pub lease_expires_at: i64,
+    #[serde(default)]
+    pub result: Option<serde_json::Value>,
+    #[serde(default)]
+    pub error: Option<String>,
+    pub created_at: String,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+}
