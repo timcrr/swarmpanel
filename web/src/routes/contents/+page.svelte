@@ -6,8 +6,8 @@
 
 <div class="page-head">
   <div>
-    <h1>Content</h1>
-    <div class="sub">Text or image payloads used by the swarm.</div>
+    <h1>Контент</h1>
+    <div class="sub">Тексты и изображения, которые использует рой.</div>
   </div>
 </div>
 

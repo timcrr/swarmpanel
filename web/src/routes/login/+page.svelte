@@ -22,21 +22,21 @@
   }
 </script>
 
-<svelte:head><title>Sign in · SwarmPanel</title></svelte:head>
+<svelte:head><title>Вход · SwarmPanel</title></svelte:head>
 
 <div class="login-wrap">
   <form class="login-card" on:submit|preventDefault={submit}>
     <h1>SwarmPanel</h1>
-    <p>Sign in to manage your swarm.</p>
+    <p>Войдите, чтобы управлять роем.</p>
 
     {#if error}<div class="alert">{error}</div>{/if}
 
     <div class="field">
-      <label for="username">Username</label>
+      <label for="username">Логин</label>
       <input id="username" type="text" bind:value={username} autocomplete="username" />
     </div>
     <div class="field">
-      <label for="password">Password</label>
+      <label for="password">Пароль</label>
       <input
         id="password"
         type="password"
@@ -47,7 +47,7 @@
     </div>
 
     <button class="btn" type="submit" disabled={loading} style="width:100%">
-      {loading ? 'Signing in…' : 'Sign in'}
+      {loading ? 'Вход…' : 'Войти'}
     </button>
   </form>
 </div>

@@ -43,7 +43,7 @@ fn vk_error(json: &Value) -> Option<String> {
         .get("error_msg")
         .and_then(|v| v.as_str())
         .unwrap_or("unknown VK error");
-    Some(format!("VK API error {code}: {message}"))
+    Some(format!("Ошибка VK API {code}: {message}"))
 }
 
 /// Validate an access token and fetch the owning VK profile.
@@ -60,12 +60,12 @@ pub async fn whoami(cfg: &Config, access_token: &str) -> Result<VkUser, String> 
         ])
         .send()
         .await
-        .map_err(|e| format!("could not reach VK API: {e}"))?;
+        .map_err(|e| format!("не удалось подключиться к VK API: {e}"))?;
 
     let json: Value = response
         .json()
         .await
-        .map_err(|e| format!("invalid VK response: {e}"))?;
+        .map_err(|e| format!("некорректный ответ VK: {e}"))?;
 
     if let Some(error) = vk_error(&json) {
         return Err(error);
@@ -74,7 +74,7 @@ pub async fn whoami(cfg: &Config, access_token: &str) -> Result<VkUser, String> 
     let user = json
         .get("response")
         .and_then(|v| v.get(0))
-        .ok_or_else(|| "VK returned no profile for this token".to_string())?;
+        .ok_or_else(|| "VK не вернул профиль для этого токена".to_string())?;
 
-    serde_json::from_value(user.clone()).map_err(|e| format!("invalid VK profile: {e}"))
+    serde_json::from_value(user.clone()).map_err(|e| format!("некорректный профиль VK: {e}"))
 }

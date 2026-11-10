@@ -1,0 +1,9 @@
+.git
+.gitignore
+target
+data
+.env
+*.log
+web/node_modules
+web/.svelte-kit
+web/build

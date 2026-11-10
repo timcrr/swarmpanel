@@ -54,7 +54,7 @@ pub struct UpdateSettings {
 }
 
 fn parse_id(raw: &str) -> Result<ObjectId, ApiError> {
-    ObjectId::parse_str(raw).map_err(|_| bad("invalid id"))
+    ObjectId::parse_str(raw).map_err(|_| bad("некорректный id"))
 }
 
 pub async fn login(
@@ -62,7 +62,7 @@ pub async fn login(
     Json(body): Json<LoginRequest>,
 ) -> Result<Json<LoginResponse>, ApiError> {
     if body.username != state.cfg.admin_username || body.password != state.cfg.admin_password {
-        return Err((StatusCode::UNAUTHORIZED, "invalid credentials".into()));
+        return Err((StatusCode::UNAUTHORIZED, "неверный логин или пароль".into()));
     }
     let token = auth::issue_token(&state.cfg, &body.username).map_err(internal)?;
     Ok(Json(LoginResponse {
@@ -76,9 +76,9 @@ pub async fn logout(
     req: Request,
 ) -> Result<StatusCode, ApiError> {
     let token = auth::token_from_request(&req)
-        .ok_or((StatusCode::UNAUTHORIZED, "missing token".to_string()))?;
+        .ok_or((StatusCode::UNAUTHORIZED, "отсутствует токен".to_string()))?;
     let exp = auth::verify_token_exp(&state.cfg, &token)
-        .ok_or((StatusCode::UNAUTHORIZED, "invalid token".to_string()))?;
+        .ok_or((StatusCode::UNAUTHORIZED, "некорректный токен".to_string()))?;
 
     let revoked = RevokedToken {
         id: ObjectId::new(),
@@ -126,7 +126,7 @@ pub async fn create_link(
 ) -> Result<Json<Value>, ApiError> {
     let url = body.url.trim().to_string();
     if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err(bad("url must start with http:// or https://"));
+        return Err(bad("URL должен начинаться с http:// или https://"));
     }
 
     let link = Link {
@@ -142,7 +142,7 @@ pub async fn create_link(
 
     if let Err(error) = state.links.insert_one(&link).await {
         if error.to_string().contains("11000") {
-            return Err(conflict("this link already exists"));
+            return Err(conflict("такая ссылка уже существует"));
         }
         return Err(internal(error));
     }
@@ -191,10 +191,10 @@ pub async fn delete_link(
         .await
         .map_err(internal)?
     else {
-        return Err(not_found("link not found"));
+        return Err(not_found("ссылка не найдена"));
     };
     if link.status == "reserved" {
-        return Err(conflict("link is currently assigned to a machine"));
+        return Err(conflict("ссылка сейчас выдана аккаунту"));
     }
     state
         .links
@@ -212,7 +212,7 @@ pub async fn update_link(
     let id = parse_id(&id)?;
     let url = body.url.trim().to_string();
     if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err(bad("url must start with http:// or https://"));
+        return Err(bad("URL должен начинаться с http:// или https://"));
     }
 
     let Some(link) = state
@@ -221,10 +221,10 @@ pub async fn update_link(
         .await
         .map_err(internal)?
     else {
-        return Err(not_found("link not found"));
+        return Err(not_found("ссылка не найдена"));
     };
     if link.status == "reserved" {
-        return Err(conflict("link is currently assigned to a machine"));
+        return Err(conflict("ссылка сейчас выдана аккаунту"));
     }
 
     if let Err(error) = state
@@ -233,7 +233,7 @@ pub async fn update_link(
         .await
     {
         if error.to_string().contains("11000") {
-            return Err(conflict("this link already exists"));
+            return Err(conflict("такая ссылка уже существует"));
         }
         return Err(internal(error));
     }
@@ -243,7 +243,7 @@ pub async fn update_link(
         .find_one(doc! { "_id": id })
         .await
         .map_err(internal)?
-        .ok_or_else(|| not_found("link not found"))?;
+        .ok_or_else(|| not_found("ссылка не найдена"))?;
     Ok(Json(to_json(&link)))
 }
 
@@ -318,7 +318,7 @@ pub async fn create_content(
 
     let text = text.unwrap_or_default().trim().to_string();
     if text.is_empty() {
-        return Err(bad("text is required"));
+        return Err(bad("текст обязателен"));
     }
 
     let id = ObjectId::new();
@@ -328,7 +328,7 @@ pub async fn create_content(
 
     if let Some(data) = bytes {
         if data.is_empty() {
-            return Err(bad("image file is empty"));
+            return Err(bad("файл изображения пуст"));
         }
         let mime_value = file_mime.unwrap_or_else(|| "application/octet-stream".to_string());
         let ext = extension_from(filename.as_deref(), Some(&mime_value));
@@ -369,7 +369,7 @@ pub async fn create_content(
                 .await;
         }
         if error.to_string().contains("11000") {
-            return Err(conflict("this text content already exists"));
+            return Err(conflict("такой текст уже существует"));
         }
         return Err(internal(error));
     }
@@ -388,10 +388,10 @@ pub async fn update_content(
         .await
         .map_err(internal)?
     else {
-        return Err(not_found("content not found"));
+        return Err(not_found("контент не найден"));
     };
     if content.status == "reserved" {
-        return Err(conflict("content is currently assigned to a machine"));
+        return Err(conflict("контент сейчас выдан аккаунту"));
     }
 
     let mut text: Option<String> = None;
@@ -418,7 +418,7 @@ pub async fn update_content(
 
     let text = text.unwrap_or_default().trim().to_string();
     if text.is_empty() {
-        return Err(bad("text is required"));
+        return Err(bad("текст обязателен"));
     }
 
     let mut set = doc! {
@@ -429,7 +429,7 @@ pub async fn update_content(
     let mut new_file: Option<String> = None;
     if let Some(data) = bytes {
         if data.is_empty() {
-            return Err(bad("image file is empty"));
+            return Err(bad("файл изображения пуст"));
         }
         let mime_value = file_mime.unwrap_or_else(|| "application/octet-stream".to_string());
         let ext = extension_from(filename.as_deref(), Some(&mime_value));
@@ -459,7 +459,7 @@ pub async fn update_content(
                 .await;
         }
         if error.to_string().contains("11000") {
-            return Err(conflict("this text content already exists"));
+            return Err(conflict("такой текст уже существует"));
         }
         return Err(internal(error));
     }
@@ -480,7 +480,7 @@ pub async fn update_content(
         .find_one(doc! { "_id": id })
         .await
         .map_err(internal)?
-        .ok_or_else(|| not_found("content not found"))?;
+        .ok_or_else(|| not_found("контент не найден"))?;
     Ok(Json(to_json(&content)))
 }
 
@@ -491,10 +491,10 @@ pub(crate) async fn serve_media(state: &SharedState, id: ObjectId) -> Result<Res
         .await
         .map_err(internal)?
     else {
-        return Err(not_found("content not found"));
+        return Err(not_found("контент не найден"));
     };
     let Some(storage_path) = content.storage_path else {
-        return Err(not_found("content has no media"));
+        return Err(not_found("у контента нет изображения"));
     };
     let bytes = tokio::fs::read(std::path::Path::new(&state.cfg.upload_dir).join(storage_path))
         .await
@@ -527,10 +527,10 @@ pub async fn delete_content(
         .await
         .map_err(internal)?
     else {
-        return Err(not_found("content not found"));
+        return Err(not_found("контент не найден"));
     };
     if content.status == "reserved" {
-        return Err(conflict("content is currently assigned to a machine"));
+        return Err(conflict("контент сейчас выдан аккаунту"));
     }
     if let Some(storage_path) = content.storage_path {
         let _ =
@@ -548,7 +548,7 @@ pub async fn delete_content(
 fn validate_manual_status(status: &str) -> Result<(), ApiError> {
     match status {
         "available" | "used" | "dead" => Ok(()),
-        _ => Err(bad("status must be available, used or dead")),
+        _ => Err(bad("статус должен быть available, used или dead")),
     }
 }
 
@@ -585,7 +585,7 @@ pub async fn set_link_status(
         .await
         .map_err(internal)?
     else {
-        return Err(not_found("link not found"));
+        return Err(not_found("ссылка не найдена"));
     };
 
     cancel_assignment(&state, link.assignment_id).await?;
@@ -610,7 +610,7 @@ pub async fn set_link_status(
         .find_one(doc! { "_id": id })
         .await
         .map_err(internal)?
-        .ok_or_else(|| not_found("link not found"))?;
+        .ok_or_else(|| not_found("ссылка не найдена"))?;
     Ok(Json(to_json(&link)))
 }
 
@@ -627,7 +627,7 @@ pub async fn set_content_status(
         .await
         .map_err(internal)?
     else {
-        return Err(not_found("content not found"));
+        return Err(not_found("контент не найден"));
     };
 
     cancel_assignment(&state, content.assignment_id).await?;
@@ -652,7 +652,7 @@ pub async fn set_content_status(
         .find_one(doc! { "_id": id })
         .await
         .map_err(internal)?
-        .ok_or_else(|| not_found("content not found"))?;
+        .ok_or_else(|| not_found("контент не найден"))?;
     Ok(Json(to_json(&content)))
 }
 
@@ -667,7 +667,7 @@ pub async fn update_settings(
     Json(body): Json<UpdateSettings>,
 ) -> Result<Json<Value>, ApiError> {
     if body.reset_after_secs < 0 {
-        return Err(bad("reset interval cannot be negative"));
+        return Err(bad("интервал не может быть отрицательным"));
     }
     crate::settings::update_reset_secs(&state, body.reset_after_secs)
         .await
@@ -702,7 +702,7 @@ pub async fn create_machine(
 ) -> Result<Json<Value>, ApiError> {
     let access_token = body.access_token.trim().to_string();
     if access_token.is_empty() {
-        return Err(bad("access token is required"));
+        return Err(bad("токен доступа обязателен"));
     }
 
     let profile = crate::vk::whoami(&state.cfg, &access_token)
@@ -730,7 +730,7 @@ pub async fn create_machine(
 
     if let Err(error) = state.machines.insert_one(&machine).await {
         if error.to_string().contains("11000") {
-            return Err(conflict("this access token is already registered"));
+            return Err(conflict("этот токен доступа уже добавлен"));
         }
         return Err(internal(error));
     }
@@ -750,12 +750,12 @@ pub async fn rotate_machine_token(
         .map_err(internal)?
         .is_none()
     {
-        return Err(not_found("machine not found"));
+        return Err(not_found("аккаунт не найден"));
     }
 
     let access_token = body.access_token.trim().to_string();
     if access_token.is_empty() {
-        return Err(bad("access token is required"));
+        return Err(bad("токен доступа обязателен"));
     }
     let profile = crate::vk::whoami(&state.cfg, &access_token)
         .await
@@ -774,7 +774,7 @@ pub async fn rotate_machine_token(
         .await
     {
         if error.to_string().contains("11000") {
-            return Err(conflict("this access token is already registered"));
+            return Err(conflict("этот токен доступа уже добавлен"));
         }
         return Err(internal(error));
     }
@@ -784,7 +784,7 @@ pub async fn rotate_machine_token(
         .find_one(doc! { "_id": id })
         .await
         .map_err(internal)?
-        .ok_or_else(|| not_found("machine not found"))?;
+        .ok_or_else(|| not_found("аккаунт не найден"))?;
     Ok(Json(json!({ "machine": machine_view(&machine) })))
 }
 
@@ -799,7 +799,7 @@ pub async fn toggle_machine(
         .await
         .map_err(internal)?
     else {
-        return Err(not_found("machine not found"));
+        return Err(not_found("аккаунт не найден"));
     };
     machine.status = if machine.status == "disabled" {
         "offline".to_string()
@@ -872,7 +872,7 @@ pub async fn release_assignment(
         .await
         .map_err(internal)?
     else {
-        return Err(not_found("assignment not found"));
+        return Err(not_found("задание не найдено"));
     };
     claim::release(&state, assignment.machine_id, id)
         .await

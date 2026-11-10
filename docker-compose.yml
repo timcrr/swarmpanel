@@ -1,0 +1,60 @@
+services:
+  mongo:
+    image: ${MONGO_IMAGE:-mongodb/mongodb-community-server:9.0-ubuntu2204-slim}
+    container_name: ${MONGO_CONTAINER:-swarmpanel-mongodb}
+    command: ["--auth"]
+    restart: unless-stopped
+    ports:
+      - "${MONGO_PORT:-27017}:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  server:
+    build:
+      context: .
+      dockerfile: crates/server/Dockerfile
+    restart: unless-stopped
+    environment:
+      MONGO_URI: mongo:27017
+      MONGO_USER: ${MONGO_USER:-admin}
+      MONGO_PASSWORD: ${MONGO_PASSWORD:-secureadmin}
+      MONGO_DB: ${MONGO_DB:-swarmpanel}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-secureadmin}
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+      CLAIM_LEASE_SECS: ${CLAIM_LEASE_SECS:-120}
+      RESET_AFTER_SECS: ${RESET_AFTER_SECS:-3600}
+      MAX_IN_FLIGHT_PER_MACHINE: ${MAX_IN_FLIGHT_PER_MACHINE:-4}
+      VK_API_BASE: ${VK_API_BASE:-https://api.vk.com/method}
+      VK_API_VERSION: ${VK_API_VERSION:-5.199}
+      UPLOAD_DIR: /data/uploads
+      WEB_DIR: /nonexistent
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - uploads:/data/uploads
+    depends_on:
+      mongo:
+        condition: service_healthy
+    expose:
+      - "8080"
+
+  web:
+    build:
+      context: web
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    ports:
+      - "${PANEL_PORT:-8080}:80"
+
+volumes:
+  mongo_data:
+    name: ${MONGO_VOLUME:-mongo_data}
+  uploads:

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, mediaUrl, type ContentItem } from '$lib/api';
+  import { statusLabel } from '$lib/i18n';
 
   let contents: ContentItem[] = [];
   let text = '';
@@ -21,7 +22,7 @@
   async function add() {
     error = '';
     if (!text.trim()) {
-      error = 'Enter some text.';
+      error = 'Введите текст.';
       return;
     }
 
@@ -54,7 +55,7 @@
   }
 
   async function edit(item: ContentItem) {
-    const value = prompt('Edit text', item.text ?? '');
+    const value = prompt('Изменить текст', item.text ?? '');
     if (value === null) return;
     const next = value.trim();
     if (!next || next === item.text) return;
@@ -69,7 +70,7 @@
   }
 
   async function remove(id: string) {
-    if (!confirm('Delete this content item?')) return;
+    if (!confirm('Удалить этот контент?')) return;
     try {
       await api.deleteContent(id);
       await load();
@@ -86,18 +87,18 @@
 </script>
 
 <div class="card panel-card">
-  <h2>Content ({contents.length})</h2>
+  <h2>Контент ({contents.length})</h2>
 
   {#if error}<div class="alert" style="margin-top:12px">{error}</div>{/if}
 
   <form on:submit|preventDefault={add} style="margin-top:12px">
     <div class="field">
-      <label for="text">Text (used for uniqueness)</label>
-      <textarea id="text" bind:value={text} rows="2" placeholder="text to post"></textarea>
+      <label for="text">Текст (ключ уникальности)</label>
+      <textarea id="text" bind:value={text} rows="2" placeholder="текст для публикации"></textarea>
     </div>
     <div class="row" style="align-items:flex-end">
       <div style="flex:1;min-width:140px">
-        <label for="file">Image (optional)</label>
+        <label for="file">Изображение (необязательно)</label>
         <input
           id="file"
           type="file"
@@ -106,12 +107,12 @@
           on:change={(e) => (file = e.currentTarget.files?.[0] ?? null)}
         />
       </div>
-      <button class="btn" type="submit" disabled={busy}>Add</button>
+      <button class="btn" type="submit" disabled={busy}>Добавить</button>
     </div>
   </form>
 
   {#if contents.length === 0}
-    <div class="empty">No content yet.</div>
+    <div class="empty">Контент пока не добавлен.</div>
   {:else}
     <div class="table-wrap panel-table">
       <table>
@@ -123,10 +124,10 @@
         </colgroup>
         <thead>
           <tr>
-            <th>Content</th>
-            <th>Type</th>
-            <th>Status</th>
-            <th>Actions</th>
+            <th>Контент</th>
+            <th>Тип</th>
+            <th>Статус</th>
+            <th>Действия</th>
           </tr>
         </thead>
         <tbody>
@@ -141,19 +142,19 @@
                 </div>
               </td>
               <td>
-                <span class="badge">{item.mime ? 'text + image' : 'text'}</span>
+                <span class="badge">{item.mime ? 'текст + фото' : 'текст'}</span>
                 {#if item.filename}
                   <div class="muted truncate" title={item.filename}>{item.filename}</div>
                 {/if}
               </td>
-              <td><span class="badge {item.status}">{item.status}</span></td>
+              <td><span class="badge {item.status}">{statusLabel(item.status)}</span></td>
               <td>
                 <div class="actions-stack">
                   <button class="btn secondary small" on:click={() => toggleStatus(item)}>
-                    {item.status === 'available' ? 'Mark used' : 'Mark available'}
+                    {item.status === 'available' ? 'Использовать' : 'Освободить'}
                   </button>
-                  <button class="btn secondary small" on:click={() => edit(item)}>Edit</button>
-                  <button class="btn danger small" on:click={() => remove(item._id)}>Delete</button>
+                  <button class="btn secondary small" on:click={() => edit(item)}>Изменить</button>
+                  <button class="btn danger small" on:click={() => remove(item._id)}>Удалить</button>
                 </div>
               </td>
             </tr>

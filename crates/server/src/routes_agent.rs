@@ -14,7 +14,7 @@ use crate::routes_admin::serve_media;
 use crate::state::SharedState;
 
 fn parse_id(raw: &str) -> Result<ObjectId, ApiError> {
-    ObjectId::parse_str(raw).map_err(|_| bad("invalid id"))
+    ObjectId::parse_str(raw).map_err(|_| bad("некорректный id"))
 }
 
 pub async fn claim_work(
@@ -68,7 +68,7 @@ pub async fn complete(
         .await
         .map_err(internal)?;
     if !found {
-        return Err(not_found("assignment not found"));
+        return Err(not_found("задание не найдено"));
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -90,7 +90,7 @@ pub async fn fail(
     .await
     .map_err(internal)?;
     if !found {
-        return Err(not_found("assignment not found"));
+        return Err(not_found("задание не найдено"));
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -105,7 +105,7 @@ pub async fn release(
         .await
         .map_err(internal)?;
     if !found {
-        return Err(not_found("assignment not found"));
+        return Err(not_found("задание не найдено"));
     }
     Ok(StatusCode::NO_CONTENT)
 }

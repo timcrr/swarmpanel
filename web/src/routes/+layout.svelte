@@ -34,21 +34,21 @@
     <aside class="sidebar">
       <div class="brand"><span class="dot"></span><span>SwarmPanel</span></div>
       <a class="nav-link" class:active={$page.url.pathname === '/'} href="/">
-        <span class="label-text">Dashboard</span>
+        <span class="label-text">Обзор</span>
       </a>
       <a class="nav-link" class:active={$page.url.pathname.startsWith('/machines')} href="/machines">
-        <span class="label-text">VK accounts</span>
+        <span class="label-text">VK аккаунты</span>
       </a>
       <a class="nav-link" class:active={$page.url.pathname.startsWith('/settings')} href="/settings">
-        <span class="label-text">Settings</span>
+        <span class="label-text">Настройки</span>
       </a>
       <div class="spacer"></div>
-      <button class="btn secondary" on:click={logout}>Sign out</button>
+      <button class="btn secondary" on:click={logout}>Выйти</button>
     </aside>
     <main class="main">
       <slot />
     </main>
   </div>
 {:else}
-  <div class="loading">Loading…</div>
+  <div class="loading">Загрузка…</div>
 {/if}

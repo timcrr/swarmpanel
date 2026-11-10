@@ -1,0 +1,26 @@
+const STATUS_LABELS: Record<string, string> = {
+  available: 'доступен',
+  reserved: 'зарезервирован',
+  used: 'использован',
+  dead: 'недоступен',
+  online: 'онлайн',
+  offline: 'офлайн',
+  disabled: 'отключён',
+  in_progress: 'в работе',
+  completed: 'завершено',
+  failed: 'ошибка',
+  expired: 'истёк',
+  cancelled: 'отменено'
+};
+
+export function statusLabel(status: string): string {
+  return STATUS_LABELS[status] ?? status;
+}
+
+export function contentKindLabel(kind: string): string {
+  return kind === 'text+image' ? 'текст + фото' : 'текст';
+}
+
+export function formatDate(value?: string | null, fallback = '—'): string {
+  return value ? new Date(value).toLocaleString('ru-RU') : fallback;
+}

@@ -116,7 +116,7 @@ async fn health() -> &'static str {
 }
 
 async fn api_not_found() -> (StatusCode, &'static str) {
-    (StatusCode::NOT_FOUND, "not found")
+    (StatusCode::NOT_FOUND, "не найдено")
 }
 
 #[tokio::main]

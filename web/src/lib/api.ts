@@ -39,7 +39,7 @@ async function request<T = any>(path: string, options: RequestInit = {}): Promis
     if (browser && !location.pathname.startsWith('/login')) {
       goto('/login');
     }
-    throw new Error('Unauthorized');
+    throw new Error('Требуется вход');
   }
 
   if (response.status === 204) return null as T;
@@ -58,7 +58,7 @@ async function request<T = any>(path: string, options: RequestInit = {}): Promis
     const message =
       typeof data === 'string'
         ? data
-        : data?.error?.message || data?.error || data?.message || `HTTP ${response.status}`;
+        : data?.error?.message || data?.error || data?.message || `Ошибка HTTP ${response.status}`;
     throw new Error(message);
   }
   return data as T;

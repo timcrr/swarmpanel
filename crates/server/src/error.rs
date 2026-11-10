@@ -18,6 +18,6 @@ pub fn internal(e: impl std::fmt::Display) -> ApiError {
     tracing::error!(error = %e, "internal error");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        "internal server error".to_string(),
+        "внутренняя ошибка сервера".to_string(),
     )
 }

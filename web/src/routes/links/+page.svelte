@@ -6,8 +6,8 @@
 
 <div class="page-head">
   <div>
-    <h1>Links</h1>
-    <div class="sub">VK profiles and communities that accounts post to.</div>
+    <h1>Ссылки</h1>
+    <div class="sub">VK профили и сообщества, куда публикуют аккаунты.</div>
   </div>
 </div>
 

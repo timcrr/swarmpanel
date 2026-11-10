@@ -3,15 +3,12 @@
   import { api, type AssignmentItem, type Stats } from '$lib/api';
   import LinksPanel from '$lib/LinksPanel.svelte';
   import ContentPanel from '$lib/ContentPanel.svelte';
+  import { contentKindLabel, formatDate, statusLabel } from '$lib/i18n';
 
   let stats: Stats | null = null;
   let assignments: AssignmentItem[] = [];
   let error = '';
   let timer: ReturnType<typeof setInterval>;
-
-  function fmt(value?: string | null) {
-    return value ? new Date(value).toLocaleString() : '—';
-  }
 
   async function load() {
     try {
@@ -25,7 +22,7 @@
   }
 
   async function release(id: string) {
-    if (!confirm('Release this assignment and return the link/content to the pool?')) return;
+    if (!confirm('Освободить это задание и вернуть ссылку и контент в пул?')) return;
     try {
       await api.releaseAssignment(id);
       await load();
@@ -41,44 +38,44 @@
   });
 </script>
 
-<svelte:head><title>Dashboard · SwarmPanel</title></svelte:head>
+<svelte:head><title>Обзор · SwarmPanel</title></svelte:head>
 
 <div class="page-head">
   <div>
-    <h1>Dashboard</h1>
-    <div class="sub">Live overview of pools, machines and assignments.</div>
+    <h1>Обзор</h1>
+    <div class="sub">Сводка по пулам, аккаунтам и заданиям в реальном времени.</div>
   </div>
-  <button class="btn secondary" on:click={load}>Refresh</button>
+  <button class="btn secondary" on:click={load}>Обновить</button>
 </div>
 
 {#if error}<div class="alert">{error}</div>{/if}
 
 <div class="grid stats">
   <div class="card stat">
-    <div class="label">Links available</div>
+    <div class="label">Свободные ссылки</div>
     <div class="value">{stats?.links.available ?? '—'}</div>
     <div class="hint">
-      {stats ? `${stats.links.reserved} reserved · ${stats.links.used} used` : ''}
+      {stats ? `${stats.links.reserved} зарезервировано · ${stats.links.used} использовано` : ''}
     </div>
   </div>
   <div class="card stat">
-    <div class="label">Content available</div>
+    <div class="label">Свободный контент</div>
     <div class="value">{stats?.contents.available ?? '—'}</div>
     <div class="hint">
-      {stats ? `${stats.contents.reserved} reserved · ${stats.contents.used} used` : ''}
+      {stats ? `${stats.contents.reserved} зарезервировано · ${stats.contents.used} использовано` : ''}
     </div>
   </div>
   <div class="card stat">
-    <div class="label">VK accounts online</div>
+    <div class="label">VK аккаунты онлайн</div>
     <div class="value">{stats?.machines.online ?? '—'}</div>
-    <div class="hint">{stats ? `${stats.machines.offline} offline` : ''}</div>
+    <div class="hint">{stats ? `${stats.machines.offline} офлайн` : ''}</div>
   </div>
   <div class="card stat">
-    <div class="label">In progress</div>
+    <div class="label">В работе</div>
     <div class="value">{stats?.assignments.in_progress ?? '—'}</div>
     <div class="hint">
       {stats
-        ? `${stats.assignments.completed} done · ${stats.assignments.failed} failed`
+        ? `${stats.assignments.completed} успешно · ${stats.assignments.failed} ошибок`
         : ''}
     </div>
   </div>
@@ -90,21 +87,21 @@
 </div>
 
 <div class="card">
-  <h2>Recent assignments</h2>
+  <h2>Последние задания</h2>
   {#if assignments.length === 0}
-    <div class="empty">No assignments yet. Add links, content and VK accounts, then start an agent.</div>
+    <div class="empty">Заданий пока нет. Добавьте ссылки, контент и VK аккаунты, затем запустите агента.</div>
   {:else}
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Machine</th>
-            <th>Link</th>
-            <th>Content</th>
-            <th>Status</th>
-            <th>Created</th>
-            <th>Finished</th>
-            <th></th>
+            <th>Аккаунт</th>
+            <th>Ссылка</th>
+            <th>Контент</th>
+            <th>Статус</th>
+            <th>Создано</th>
+            <th>Завершено</th>
+            <th>Действия</th>
           </tr>
         </thead>
         <tbody>
@@ -113,15 +110,15 @@
               <td>{a.machine_name}</td>
               <td class="truncate mono" title={a.link_url}>{a.link_url}</td>
               <td>
-                <span class="badge">{a.content_kind}</span>
+                <span class="badge">{contentKindLabel(a.content_kind)}</span>
                 <div class="truncate muted" title={a.content_preview}>{a.content_preview}</div>
               </td>
-              <td><span class="badge {a.status}">{a.status.replace('_', ' ')}</span></td>
-              <td class="muted">{fmt(a.created_at)}</td>
-              <td class="muted">{fmt(a.finished_at)}</td>
+              <td><span class="badge {a.status}">{statusLabel(a.status)}</span></td>
+              <td class="muted">{formatDate(a.created_at)}</td>
+              <td class="muted">{formatDate(a.finished_at)}</td>
               <td>
                 {#if a.status === 'in_progress'}
-                  <button class="btn danger small" on:click={() => release(a._id)}>Release</button>
+                  <button class="btn danger small" on:click={() => release(a._id)}>Освободить</button>
                 {/if}
               </td>
             </tr>
