@@ -160,13 +160,16 @@ export const api = {
   deleteContent: (id: string) => request<null>(`/api/contents/${id}`, { method: 'DELETE' }),
 
   machines: () => request<MachineItem[]>('/api/machines'),
-  createMachine: (name: string) =>
-    request<{ machine: MachineItem; token: string }>('/api/machines', {
+  createMachine: (name: string | null, access_token: string) =>
+    request<{ machine: MachineItem }>('/api/machines', {
       method: 'POST',
-      body: JSON.stringify({ name })
+      body: JSON.stringify({ name: name || null, access_token })
     }),
-  rotateMachine: (id: string) =>
-    request<{ token: string }>(`/api/machines/${id}/rotate`, { method: 'POST' }),
+  rotateMachine: (id: string, access_token: string) =>
+    request<{ machine: MachineItem }>(`/api/machines/${id}/rotate`, {
+      method: 'POST',
+      body: JSON.stringify({ access_token })
+    }),
   toggleMachine: (id: string) =>
     request<MachineItem>(`/api/machines/${id}/toggle`, { method: 'POST' }),
   deleteMachine: (id: string) => request<null>(`/api/machines/${id}`, { method: 'DELETE' }),

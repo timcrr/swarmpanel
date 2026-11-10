@@ -5,9 +5,8 @@
 
   let machines: MachineItem[] = [];
   let name = '';
+  let accessToken = '';
   let error = '';
-  let newToken = '';
-  let newTokenName = '';
   let busy = false;
 
   async function load() {
@@ -20,17 +19,16 @@
   }
 
   async function create() {
-    if (!name.trim()) {
-      error = 'Введите имя аккаунта.';
+    if (!accessToken.trim()) {
+      error = 'Вставьте VK access token.';
       return;
     }
     busy = true;
     error = '';
     try {
-      const result = await api.createMachine(name.trim());
-      newToken = result.token;
-      newTokenName = result.machine.name;
+      await api.createMachine(name.trim() || null, accessToken.trim());
       name = '';
+      accessToken = '';
       await load();
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -39,14 +37,13 @@
     }
   }
 
-  async function rotate(machine: MachineItem) {
-    if (!confirm(`Выпустить новый токен для ${machine.name}? Старый токен перестанет работать.`)) {
-      return;
-    }
+  async function replaceToken(machine: MachineItem) {
+    const token = prompt(
+      `Вставьте новый VK access token для ${machine.name}.\nСтарый токен перестанет работать.`
+    );
+    if (!token || !token.trim()) return;
     try {
-      const result = await api.rotateMachine(machine._id);
-      newToken = result.token;
-      newTokenName = machine.name;
+      await api.rotateMachine(machine._id, token.trim());
       await load();
     } catch (e) {
       alert(e instanceof Error ? e.message : String(e));
@@ -72,14 +69,6 @@
     }
   }
 
-  async function copyToken() {
-    try {
-      await navigator.clipboard.writeText(newToken);
-    } catch {
-      alert('Не удалось скопировать, выделите токен вручную.');
-    }
-  }
-
   onMount(load);
 </script>
 
@@ -95,36 +84,26 @@
 
 {#if error}<div class="alert">{error}</div>{/if}
 
-{#if newToken}
-  <div class="card" style="margin-bottom:18px">
-    <h2>Токен агента для {newTokenName}</h2>
-    <p class="muted" style="font-size:13px;margin-top:0">
-      Скопируйте сейчас — токен показывается один раз. Укажите его на машине как
-      <span class="mono">AGENT_TOKEN</span>.
-    </p>
-    <div class="token-box">{newToken}</div>
-    <div class="row">
-      <button class="btn" on:click={copyToken}>Скопировать</button>
-      <button class="btn secondary" on:click={() => (newToken = '')}>Скрыть</button>
-    </div>
-  </div>
-{/if}
-
 <div class="two-col">
   <form class="card" on:submit|preventDefault={create}>
     <h2>Добавить аккаунт</h2>
     <p class="muted" style="font-size:12px;margin-top:0">
-      VK access token задаётся на машине агента в переменной <span class="mono">VK_ACCESS_TOKEN</span>.
-      Панель его не получает и не проверяет, поэтому привязка токена к IP не мешает.
+      Токен используется агентом и для панели, и для VK. Панель хранит только его хеш и
+      <strong>не проверяет</strong> токен через VK, поэтому IP-привязка не мешает. Если VK
+      отклонит запрос с IP агента — это проблема агента.
     </p>
 
     <div class="field">
-      <label for="name">Имя аккаунта</label>
+      <label for="name">Имя (необязательно)</label>
       <input id="name" type="text" bind:value={name} placeholder="например, node-01" />
+    </div>
+    <div class="field">
+      <label for="token">VK access token</label>
+      <textarea id="token" bind:value={accessToken} placeholder="вставьте access_token"></textarea>
     </div>
 
     <button class="btn" type="submit" disabled={busy}>
-      {busy ? 'Создание…' : 'Создать аккаунт'}
+      {busy ? 'Добавление…' : 'Добавить аккаунт'}
     </button>
   </form>
 
@@ -153,8 +132,8 @@
                 <td>{machine.completed} / {machine.failed}</td>
                 <td>
                   <div class="row">
-                    <button class="btn secondary small" on:click={() => rotate(machine)}>
-                      Новый токен
+                    <button class="btn secondary small" on:click={() => replaceToken(machine)}>
+                      Заменить токен
                     </button>
                     <button class="btn secondary small" on:click={() => toggle(machine)}>
                       {machine.status === 'disabled' ? 'Включить' : 'Отключить'}

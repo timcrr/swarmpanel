@@ -28,7 +28,14 @@ pub struct CreateLink {
 
 #[derive(Debug, Deserialize)]
 pub struct CreateMachine {
-    name: String,
+    #[serde(default)]
+    name: Option<String>,
+    access_token: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateMachineToken {
+    access_token: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -693,16 +700,22 @@ pub async fn create_machine(
     State(state): State<SharedState>,
     Json(body): Json<CreateMachine>,
 ) -> Result<Json<Value>, ApiError> {
-    let name = body.name.trim().to_string();
-    if name.is_empty() {
-        return Err(bad("имя аккаунта обязательно"));
+    let access_token = body.access_token.trim().to_string();
+    if access_token.is_empty() {
+        return Err(bad("токен доступа обязателен"));
     }
 
-    let token = format!("sp_{}", uuid::Uuid::new_v4().simple());
+    let token_hash = auth::hash_token(&access_token);
+    let name = body
+        .name
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| format!("VK {}", &token_hash[..8]));
+
     let machine = Machine {
         id: ObjectId::new(),
         name,
-        token_hash: auth::hash_token(&token),
+        token_hash,
         status: "offline".to_string(),
         vk_user_id: None,
         screen_name: None,
@@ -713,19 +726,19 @@ pub async fn create_machine(
         created_at: chrono::Utc::now().to_rfc3339(),
     };
 
-    state
-        .machines
-        .insert_one(&machine)
-        .await
-        .map_err(internal)?;
-    Ok(Json(
-        json!({ "machine": machine_view(&machine), "token": token }),
-    ))
+    if let Err(error) = state.machines.insert_one(&machine).await {
+        if error.to_string().contains("11000") {
+            return Err(conflict("этот токен доступа уже добавлен"));
+        }
+        return Err(internal(error));
+    }
+    Ok(Json(json!({ "machine": machine_view(&machine) })))
 }
 
 pub async fn rotate_machine_token(
     State(state): State<SharedState>,
     Path(id): Path<String>,
+    Json(body): Json<UpdateMachineToken>,
 ) -> Result<Json<Value>, ApiError> {
     let id = parse_id(&id)?;
     if state
@@ -738,16 +751,32 @@ pub async fn rotate_machine_token(
         return Err(not_found("аккаунт не найден"));
     }
 
-    let token = format!("sp_{}", uuid::Uuid::new_v4().simple());
-    state
+    let access_token = body.access_token.trim().to_string();
+    if access_token.is_empty() {
+        return Err(bad("токен доступа обязателен"));
+    }
+
+    if let Err(error) = state
         .machines
         .update_one(
             doc! { "_id": id },
-            doc! { "$set": { "token_hash": auth::hash_token(&token), "status": "offline" } },
+            doc! { "$set": { "token_hash": auth::hash_token(&access_token), "status": "offline" } },
         )
         .await
-        .map_err(internal)?;
-    Ok(Json(json!({ "token": token })))
+    {
+        if error.to_string().contains("11000") {
+            return Err(conflict("этот токен доступа уже добавлен"));
+        }
+        return Err(internal(error));
+    }
+
+    let machine = state
+        .machines
+        .find_one(doc! { "_id": id })
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("аккаунт не найден"))?;
+    Ok(Json(json!({ "machine": machine_view(&machine) })))
 }
 
 pub async fn toggle_machine(

@@ -15,7 +15,7 @@ Usage: ./setup.sh [--stack] [--agent]
 
   (no flags)  Start MongoDB, install/build the frontend and check/build Rust.
   --stack     Build and start the full Docker stack (Mongo + server + web).
-  --agent     After setup, start the swarm agent using AGENT_TOKEN from .env.
+  --agent     After setup, start the swarm agent using VK_ACCESS_TOKEN from .env.
 USAGE
 }
 
@@ -158,10 +158,10 @@ echo "  Server  : cargo run -p swarm-server"
 echo "  Stack   : docker compose up -d --build"
 echo "  Agent   : ./run-agent.sh"
 
-if [[ -n "${AGENT_TOKEN:-}" && -n "${VK_ACCESS_TOKEN:-}" ]]; then
-  echo "  Agent credentials found in .env"
+if [[ -n "${VK_ACCESS_TOKEN:-}" ]]; then
+  echo "  VK_ACCESS_TOKEN found in .env"
 else
-  warn "Set AGENT_TOKEN (generated in the panel) and VK_ACCESS_TOKEN (VK) in .env before ./run-agent.sh."
+  warn "Set VK_ACCESS_TOKEN in .env before ./run-agent.sh."
 fi
 
 if [[ "$RUN_AGENT" == 1 ]]; then
