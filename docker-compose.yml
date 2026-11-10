@@ -30,8 +30,6 @@ services:
       CLAIM_LEASE_SECS: ${CLAIM_LEASE_SECS:-120}
       RESET_AFTER_SECS: ${RESET_AFTER_SECS:-3600}
       MAX_IN_FLIGHT_PER_MACHINE: ${MAX_IN_FLIGHT_PER_MACHINE:-4}
-      VK_API_BASE: ${VK_API_BASE:-https://api.vk.com/method}
-      VK_API_VERSION: ${VK_API_VERSION:-5.199}
       UPLOAD_DIR: /data/uploads
       WEB_DIR: /nonexistent
       RUST_LOG: ${RUST_LOG:-info}

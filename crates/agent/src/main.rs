@@ -11,7 +11,8 @@ use tracing_subscriber::EnvFilter;
 #[derive(Clone, Debug)]
 struct Config {
     panel_url: String,
-    token: String,
+    agent_token: String,
+    vk_access_token: String,
     poll_secs: u64,
     heartbeat_secs: u64,
     request_timeout_secs: u64,
@@ -24,11 +25,14 @@ impl Config {
     fn from_env() -> anyhow::Result<Self> {
         let _ = dotenvy::dotenv();
         let panel_url = env::var("PANEL_URL").unwrap_or_else(|_| "http://localhost:8080".into());
-        let token = env::var("AGENT_TOKEN")
-            .map_err(|_| anyhow::anyhow!("AGENT_TOKEN environment variable is required"))?;
+        let agent_token = env::var("AGENT_TOKEN")
+            .map_err(|_| anyhow::anyhow!("AGENT_TOKEN (panel token) is required"))?;
+        let vk_access_token = env::var("VK_ACCESS_TOKEN")
+            .map_err(|_| anyhow::anyhow!("VK_ACCESS_TOKEN is required"))?;
         Ok(Self {
             panel_url: panel_url.trim_end_matches('/').to_string(),
-            token,
+            agent_token,
+            vk_access_token,
             poll_secs: env::var("POLL_SECS")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -56,7 +60,7 @@ impl Config {
 async fn claim(client: &Client, cfg: &Config) -> anyhow::Result<Option<ClaimResponse>> {
     let response = client
         .post(format!("{}/api/agent/claim", cfg.panel_url))
-        .bearer_auth(&cfg.token)
+        .bearer_auth(&cfg.agent_token)
         .send()
         .await?;
 
@@ -158,7 +162,7 @@ async fn vk_call(
     method: &str,
     mut params: HashMap<String, String>,
 ) -> Result<Value, String> {
-    params.insert("access_token".to_string(), cfg.token.clone());
+    params.insert("access_token".to_string(), cfg.vk_access_token.clone());
     params.insert("v".to_string(), cfg.vk_api_version.clone());
 
     let response = client
@@ -221,7 +225,7 @@ async fn resolve_target(client: &Client, cfg: &Config, link: &str) -> Result<Tar
 async fn download_media(client: &Client, cfg: &Config, media_url: &str) -> Result<Vec<u8>, String> {
     let response = client
         .get(format!("{}{}", cfg.panel_url, media_url))
-        .bearer_auth(&cfg.token)
+        .bearer_auth(&cfg.agent_token)
         .send()
         .await
         .map_err(|e| format!("failed to download media: {e}"))?;
@@ -390,7 +394,7 @@ async fn report_complete(
             "{}/api/agent/assignments/{}/complete",
             cfg.panel_url, assignment_id
         ))
-        .bearer_auth(&cfg.token)
+        .bearer_auth(&cfg.agent_token)
         .json(&json!({ "result": result }))
         .send()
         .await?;
@@ -411,7 +415,7 @@ async fn report_failure(
             "{}/api/agent/assignments/{}/fail",
             cfg.panel_url, assignment_id
         ))
-        .bearer_auth(&cfg.token)
+        .bearer_auth(&cfg.agent_token)
         .json(&json!({ "error": error, "retry": true }))
         .send()
         .await?;
@@ -428,7 +432,7 @@ fn spawn_heartbeat(client: Client, cfg: Config) {
             ticker.tick().await;
             let result = client
                 .post(format!("{}/api/agent/heartbeat", cfg.panel_url))
-                .bearer_auth(&cfg.token)
+                .bearer_auth(&cfg.agent_token)
                 .send()
                 .await;
             if let Err(error) = result {

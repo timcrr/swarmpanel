@@ -5,16 +5,10 @@
 
   let machines: MachineItem[] = [];
   let name = '';
-  let accessToken = '';
   let error = '';
-  let notice = '';
+  let newToken = '';
+  let newTokenName = '';
   let busy = false;
-
-  function identity(machine: MachineItem) {
-    if (machine.screen_name) return `@${machine.screen_name}`;
-    if (machine.vk_user_id) return `VK ID ${machine.vk_user_id}`;
-    return '—';
-  }
 
   async function load() {
     try {
@@ -26,18 +20,17 @@
   }
 
   async function create() {
-    if (!accessToken.trim()) {
-      error = 'Вставьте VK access token.';
+    if (!name.trim()) {
+      error = 'Введите имя аккаунта.';
       return;
     }
     busy = true;
     error = '';
-    notice = '';
     try {
-      const result = await api.createMachine(name.trim() || null, accessToken.trim());
-      notice = `Добавлен ${result.machine.name} (${identity(result.machine)}).`;
+      const result = await api.createMachine(name.trim());
+      newToken = result.token;
+      newTokenName = result.machine.name;
       name = '';
-      accessToken = '';
       await load();
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -46,14 +39,14 @@
     }
   }
 
-  async function replaceToken(machine: MachineItem) {
-    const token = prompt(
-      `Вставьте новый VK access token для ${machine.name}.\nСтарый токен перестанет работать.`
-    );
-    if (!token || !token.trim()) return;
+  async function rotate(machine: MachineItem) {
+    if (!confirm(`Выпустить новый токен для ${machine.name}? Старый токен перестанет работать.`)) {
+      return;
+    }
     try {
-      const result = await api.rotateMachine(machine._id, token.trim());
-      notice = `Токен обновлён для ${result.machine.name}.`;
+      const result = await api.rotateMachine(machine._id);
+      newToken = result.token;
+      newTokenName = machine.name;
       await load();
     } catch (e) {
       alert(e instanceof Error ? e.message : String(e));
@@ -79,6 +72,14 @@
     }
   }
 
+  async function copyToken() {
+    try {
+      await navigator.clipboard.writeText(newToken);
+    } catch {
+      alert('Не удалось скопировать, выделите токен вручную.');
+    }
+  }
+
   onMount(load);
 </script>
 
@@ -87,34 +88,43 @@
 <div class="page-head">
   <div>
     <h1>VK аккаунты</h1>
-    <div class="sub">Каждый аккаунт — VK профиль, определяемый токеном доступа.</div>
+    <div class="sub">Аккаунты, которые агенты используют для получения заданий.</div>
   </div>
   <button class="btn secondary" on:click={load}>Обновить</button>
 </div>
 
 {#if error}<div class="alert">{error}</div>{/if}
-{#if notice}<div class="card" style="margin-bottom:14px">{notice}</div>{/if}
+
+{#if newToken}
+  <div class="card" style="margin-bottom:18px">
+    <h2>Токен агента для {newTokenName}</h2>
+    <p class="muted" style="font-size:13px;margin-top:0">
+      Скопируйте сейчас — токен показывается один раз. Укажите его на машине как
+      <span class="mono">AGENT_TOKEN</span>.
+    </p>
+    <div class="token-box">{newToken}</div>
+    <div class="row">
+      <button class="btn" on:click={copyToken}>Скопировать</button>
+      <button class="btn secondary" on:click={() => (newToken = '')}>Скрыть</button>
+    </div>
+  </div>
+{/if}
 
 <div class="two-col">
   <form class="card" on:submit|preventDefault={create}>
-    <h2>Добавить VK аккаунт</h2>
+    <h2>Добавить аккаунт</h2>
     <p class="muted" style="font-size:12px;margin-top:0">
-      Токен проверяется через <span class="mono">users.get</span>, в базе хранится только его хеш.
-      Нужен scope <span class="mono">wall</span> (и <span class="mono">photos</span> для изображений).
-      VK ID access token живёт 1 час, если не обновлять его отдельно.
+      VK access token задаётся на машине агента в переменной <span class="mono">VK_ACCESS_TOKEN</span>.
+      Панель его не получает и не проверяет, поэтому привязка токена к IP не мешает.
     </p>
 
     <div class="field">
-      <label for="name">Отображаемое имя (необязательно)</label>
-      <input id="name" type="text" bind:value={name} placeholder="по умолчанию имя из VK профиля" />
-    </div>
-    <div class="field">
-      <label for="token">Токен доступа VK</label>
-      <textarea id="token" bind:value={accessToken} placeholder="вставьте access_token"></textarea>
+      <label for="name">Имя аккаунта</label>
+      <input id="name" type="text" bind:value={name} placeholder="например, node-01" />
     </div>
 
     <button class="btn" type="submit" disabled={busy}>
-      {busy ? 'Проверка…' : 'Добавить аккаунт'}
+      {busy ? 'Создание…' : 'Создать аккаунт'}
     </button>
   </form>
 
@@ -128,7 +138,6 @@
           <thead>
             <tr>
               <th>Имя</th>
-              <th>VK</th>
               <th>Статус</th>
               <th>Последняя активность</th>
               <th>Успешно / ошибок</th>
@@ -139,14 +148,13 @@
             {#each machines as machine}
               <tr>
                 <td>{machine.name}</td>
-                <td class="mono">{identity(machine)}</td>
                 <td><span class="badge {machine.status}">{statusLabel(machine.status)}</span></td>
                 <td class="muted">{formatDate(machine.last_seen_at, 'никогда')}</td>
                 <td>{machine.completed} / {machine.failed}</td>
                 <td>
                   <div class="row">
-                    <button class="btn secondary small" on:click={() => replaceToken(machine)}>
-                      Заменить токен
+                    <button class="btn secondary small" on:click={() => rotate(machine)}>
+                      Новый токен
                     </button>
                     <button class="btn secondary small" on:click={() => toggle(machine)}>
                       {machine.status === 'disabled' ? 'Включить' : 'Отключить'}

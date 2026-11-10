@@ -28,14 +28,7 @@ pub struct CreateLink {
 
 #[derive(Debug, Deserialize)]
 pub struct CreateMachine {
-    #[serde(default)]
-    name: Option<String>,
-    access_token: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct UpdateMachineToken {
-    access_token: String,
+    name: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -700,27 +693,19 @@ pub async fn create_machine(
     State(state): State<SharedState>,
     Json(body): Json<CreateMachine>,
 ) -> Result<Json<Value>, ApiError> {
-    let access_token = body.access_token.trim().to_string();
-    if access_token.is_empty() {
-        return Err(bad("токен доступа обязателен"));
+    let name = body.name.trim().to_string();
+    if name.is_empty() {
+        return Err(bad("имя аккаунта обязательно"));
     }
 
-    let profile = crate::vk::whoami(&state.cfg, &access_token)
-        .await
-        .map_err(bad)?;
-    let name = body
-        .name
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| profile.display_name());
-
+    let token = format!("sp_{}", uuid::Uuid::new_v4().simple());
     let machine = Machine {
         id: ObjectId::new(),
         name,
-        token_hash: auth::hash_token(&access_token),
+        token_hash: auth::hash_token(&token),
         status: "offline".to_string(),
-        vk_user_id: Some(profile.id),
-        screen_name: profile.screen_name.clone(),
+        vk_user_id: None,
+        screen_name: None,
         last_seen_at: None,
         current_assignment_id: None,
         completed: 0,
@@ -728,19 +713,19 @@ pub async fn create_machine(
         created_at: chrono::Utc::now().to_rfc3339(),
     };
 
-    if let Err(error) = state.machines.insert_one(&machine).await {
-        if error.to_string().contains("11000") {
-            return Err(conflict("этот токен доступа уже добавлен"));
-        }
-        return Err(internal(error));
-    }
-    Ok(Json(json!({ "machine": machine_view(&machine) })))
+    state
+        .machines
+        .insert_one(&machine)
+        .await
+        .map_err(internal)?;
+    Ok(Json(
+        json!({ "machine": machine_view(&machine), "token": token }),
+    ))
 }
 
 pub async fn rotate_machine_token(
     State(state): State<SharedState>,
     Path(id): Path<String>,
-    Json(body): Json<UpdateMachineToken>,
 ) -> Result<Json<Value>, ApiError> {
     let id = parse_id(&id)?;
     if state
@@ -753,39 +738,16 @@ pub async fn rotate_machine_token(
         return Err(not_found("аккаунт не найден"));
     }
 
-    let access_token = body.access_token.trim().to_string();
-    if access_token.is_empty() {
-        return Err(bad("токен доступа обязателен"));
-    }
-    let profile = crate::vk::whoami(&state.cfg, &access_token)
-        .await
-        .map_err(bad)?;
-
-    if let Err(error) = state
+    let token = format!("sp_{}", uuid::Uuid::new_v4().simple());
+    state
         .machines
         .update_one(
             doc! { "_id": id },
-            doc! { "$set": {
-                "token_hash": auth::hash_token(&access_token),
-                "vk_user_id": profile.id,
-                "screen_name": profile.screen_name.clone(),
-            } },
+            doc! { "$set": { "token_hash": auth::hash_token(&token), "status": "offline" } },
         )
         .await
-    {
-        if error.to_string().contains("11000") {
-            return Err(conflict("этот токен доступа уже добавлен"));
-        }
-        return Err(internal(error));
-    }
-
-    let machine = state
-        .machines
-        .find_one(doc! { "_id": id })
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("аккаунт не найден"))?;
-    Ok(Json(json!({ "machine": machine_view(&machine) })))
+        .map_err(internal)?;
+    Ok(Json(json!({ "token": token })))
 }
 
 pub async fn toggle_machine(

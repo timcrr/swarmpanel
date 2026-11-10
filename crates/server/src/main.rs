@@ -8,7 +8,6 @@ mod routes_admin;
 mod routes_agent;
 mod settings;
 mod state;
-mod vk;
 
 use std::{path::Path, sync::Arc};
 

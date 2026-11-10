@@ -11,8 +11,6 @@ pub struct Config {
     pub upload_dir: String,
     pub lease_secs: i64,
     pub web_dir: String,
-    pub vk_api_base: String,
-    pub vk_api_version: String,
     pub reset_after_secs_default: i64,
     pub max_in_flight: i64,
 }
@@ -48,9 +46,6 @@ impl Config {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(120),
             web_dir: env::var("WEB_DIR").unwrap_or_else(|_| "web/build".into()),
-            vk_api_base: env::var("VK_API_BASE")
-                .unwrap_or_else(|_| "https://api.vk.com/method".into()),
-            vk_api_version: env::var("VK_API_VERSION").unwrap_or_else(|_| "5.199".into()),
             reset_after_secs_default: env::var("RESET_AFTER_SECS")
                 .ok()
                 .and_then(|v| v.parse().ok())

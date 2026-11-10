@@ -158,10 +158,10 @@ echo "  Server  : cargo run -p swarm-server"
 echo "  Stack   : docker compose up -d --build"
 echo "  Agent   : ./run-agent.sh"
 
-if [[ -n "${AGENT_TOKEN:-}" ]]; then
-  echo "  AGENT_TOKEN found in .env"
+if [[ -n "${AGENT_TOKEN:-}" && -n "${VK_ACCESS_TOKEN:-}" ]]; then
+  echo "  Agent credentials found in .env"
 else
-  warn "AGENT_TOKEN is empty in .env — add a VK access token before starting the agent."
+  warn "Set AGENT_TOKEN (generated in the panel) and VK_ACCESS_TOKEN (VK) in .env before ./run-agent.sh."
 fi
 
 if [[ "$RUN_AGENT" == 1 ]]; then
