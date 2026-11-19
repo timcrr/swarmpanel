@@ -59,6 +59,8 @@ pub struct Settings {
     #[serde(rename = "_id")]
     pub id: String,
     pub reset_after_secs: i64,
+    #[serde(default)]
+    pub worker_running: Option<bool>,
     pub updated_at: String,
 }
 
@@ -67,7 +69,13 @@ pub struct Machine {
     #[serde(rename = "_id")]
     pub id: ObjectId,
     pub name: String,
-    pub token_hash: String,
+    /// VK access token in plaintext, used by the server-side worker. Cleared by
+    /// the token TTL at 00:00 GMT+3. Never serialized to API clients.
+    #[serde(default)]
+    pub access_token: Option<String>,
+    /// When the token stops being usable. Missing on legacy records.
+    #[serde(default)]
+    pub token_expires_at: Option<mongodb::bson::DateTime>,
     pub status: String,
     #[serde(default)]
     pub vk_user_id: Option<i64>,

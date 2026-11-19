@@ -8,6 +8,9 @@ mod routes_admin;
 mod routes_agent;
 mod settings;
 mod state;
+mod tokens;
+mod vk;
+mod worker;
 
 use std::{path::Path, sync::Arc};
 
@@ -70,6 +73,9 @@ fn router(state: SharedState) -> Router {
             post(routes_admin::release_assignment),
         )
         .route("/stats", get(routes_admin::stats))
+        .route("/worker", get(routes_admin::get_worker))
+        .route("/worker/start", post(routes_admin::start_worker))
+        .route("/worker/stop", post(routes_admin::stop_worker))
         .route(
             "/settings",
             get(routes_admin::get_settings).put(routes_admin::update_settings),
@@ -104,7 +110,9 @@ fn router(state: SharedState) -> Router {
         .nest("/api/agent", agent)
         .nest("/api", admin)
         .fallback_service(static_files)
-        .layer(DefaultBodyLimit::max(25 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(
+            state.cfg.max_upload_mb.max(1) * 1024 * 1024,
+        ))
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -138,6 +146,7 @@ async fn main() -> anyhow::Result<()> {
     settings::load_or_init(&state).await?;
     tokio::fs::create_dir_all(&cfg.upload_dir).await?;
     claim::spawn_reaper(state.clone());
+    worker::spawn(state.clone());
 
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;

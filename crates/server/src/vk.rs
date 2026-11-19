@@ -1,0 +1,547 @@
+use std::collections::HashMap;
+use std::time::Duration;
+
+use mongodb::bson::{doc, oid::ObjectId};
+use reqwest::{
+    multipart::{Form, Part},
+    Body, Client,
+};
+use serde_json::{json, Value};
+use swarm_shared::{ClaimResponse, ContentPayload, VideoAttachment};
+use tokio_util::io::ReaderStream;
+
+use crate::config::Config;
+use crate::state::AppState;
+
+/// Turn a reqwest error into something that includes the real transport cause
+/// (DNS, TLS, connect, timeout) instead of just "error sending request".
+fn describe_reqwest(error: reqwest::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    if error.is_timeout() {
+        message.push_str(" (timeout)");
+    } else if error.is_connect() {
+        message.push_str(" (connect failed)");
+    }
+    message
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Target {
+    owner_id: i64,
+    is_group: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParsedTarget {
+    Owner(i64),
+    ScreenName(String),
+}
+
+pub fn parse_link(link: &str) -> Result<ParsedTarget, String> {
+    let raw = link.trim();
+    if raw.is_empty() {
+        return Err("link is empty".into());
+    }
+
+    if let Some(value) = raw.strip_prefix("user:") {
+        let id = value
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| "user: must be followed by a numeric id".to_string())?;
+        return Ok(ParsedTarget::Owner(id));
+    }
+    if let Some(value) = raw.strip_prefix("group:") {
+        let id = value
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| "group: must be followed by a numeric id".to_string())?;
+        return Ok(ParsedTarget::Owner(-id.abs()));
+    }
+
+    let rest = raw
+        .strip_prefix("https://")
+        .or_else(|| raw.strip_prefix("http://"))
+        .unwrap_or(raw);
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+
+    let path = ["vk.com/", "vk.ru/", "m.vk.com/", "m.vk.ru/", "vk.me/"]
+        .iter()
+        .find_map(|prefix| rest.strip_prefix(prefix));
+
+    let token = match path {
+        Some(path) => path,
+        None => rest,
+    }
+    .split(['?', '#', '/'])
+    .next()
+    .unwrap_or("")
+    .trim();
+
+    if token.is_empty() {
+        return Err("link does not contain a VK screen name or id".into());
+    }
+
+    if let Ok(id) = token.parse::<i64>() {
+        return Ok(ParsedTarget::Owner(id));
+    }
+    if let Some(value) = token.strip_prefix("id") {
+        if let Ok(id) = value.parse::<i64>() {
+            return Ok(ParsedTarget::Owner(id));
+        }
+    }
+    if let Some(value) = token
+        .strip_prefix("club")
+        .or_else(|| token.strip_prefix("public"))
+    {
+        if let Ok(id) = value.parse::<i64>() {
+            return Ok(ParsedTarget::Owner(-id.abs()));
+        }
+    }
+    if token.starts_with("wall")
+        || token.starts_with("photo")
+        || token.starts_with("video")
+        || token.starts_with("audio")
+    {
+        return Err("link must point to a profile or community, not an object".into());
+    }
+
+    Ok(ParsedTarget::ScreenName(token.to_string()))
+}
+
+async fn vk_call(
+    client: &Client,
+    cfg: &Config,
+    token: &str,
+    method: &str,
+    mut params: HashMap<String, String>,
+) -> Result<Value, String> {
+    params.insert("access_token".to_string(), token.to_string());
+    params.insert("v".to_string(), cfg.vk_api_version.clone());
+
+    let response = client
+        .post(format!(
+            "{}/{}",
+            cfg.vk_api_base.trim_end_matches('/'),
+            method
+        ))
+        .form(&params)
+        .send()
+        .await
+        .map_err(|e| format!("VK request failed: {}", describe_reqwest(e)))?;
+
+    let json: Value = response
+        .json()
+        .await
+        .map_err(|e| format!("invalid VK response: {e}"))?;
+
+    if let Some(error) = json.get("error") {
+        let code = error
+            .get("error_code")
+            .and_then(|v| v.as_i64())
+            .unwrap_or_default();
+        let message = error
+            .get("error_msg")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown error");
+        return Err(format!("VK error {code}: {message}"));
+    }
+
+    Ok(json.get("response").cloned().unwrap_or(Value::Null))
+}
+
+async fn resolve_target(
+    client: &Client,
+    cfg: &Config,
+    token: &str,
+    link: &str,
+) -> Result<Target, String> {
+    match parse_link(link)? {
+        ParsedTarget::Owner(owner_id) => Ok(Target {
+            owner_id,
+            is_group: owner_id < 0,
+        }),
+        ParsedTarget::ScreenName(screen_name) => {
+            let mut params = HashMap::new();
+            params.insert("screen_name".to_string(), screen_name);
+            let response = vk_call(client, cfg, token, "utils.resolveScreenName", params).await?;
+
+            let object_id = response
+                .get("object_id")
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| "VK could not resolve this profile link".to_string())?;
+            let kind = response.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let is_group = kind == "group" || kind == "page";
+
+            Ok(Target {
+                owner_id: if is_group { -object_id } else { object_id },
+                is_group,
+            })
+        }
+    }
+}
+
+async fn media_path(state: &AppState, content_id: &str) -> Result<std::path::PathBuf, String> {
+    let id = ObjectId::parse_str(content_id).map_err(|_| "invalid content id".to_string())?;
+    let content = state
+        .contents
+        .find_one(doc! { "_id": id })
+        .await
+        .map_err(|e| format!("failed to load content: {e}"))?
+        .ok_or_else(|| "content not found".to_string())?;
+    let storage_path = content
+        .storage_path
+        .ok_or_else(|| "content has no media".to_string())?;
+    Ok(std::path::Path::new(&state.cfg.upload_dir).join(storage_path))
+}
+
+async fn load_media(state: &AppState, content_id: &str) -> Result<Vec<u8>, String> {
+    let path = media_path(state, content_id).await?;
+    tokio::fs::read(&path)
+        .await
+        .map_err(|e| format!("failed to read media: {e}"))
+}
+
+async fn upload_wall_photo(
+    client: &Client,
+    cfg: &Config,
+    token: &str,
+    target: &Target,
+    bytes: Vec<u8>,
+    filename: Option<&str>,
+    mime: &str,
+) -> Result<String, String> {
+    let mut params = HashMap::new();
+    if target.is_group {
+        params.insert("group_id".to_string(), target.owner_id.abs().to_string());
+    }
+    let upload = vk_call(client, cfg, token, "photos.getWallUploadServer", params).await?;
+    let upload_url = upload
+        .get("upload_url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "VK did not return an upload URL".to_string())?;
+
+    let max_attempts = cfg.upload_retries.max(1);
+    let mut attempt = 0;
+    let upload_response = loop {
+        attempt += 1;
+        let part = Part::bytes(bytes.clone())
+            .file_name(filename.unwrap_or("image").to_string())
+            .mime_str(mime)
+            .map_err(|e| format!("invalid image mime type: {e}"))?;
+        let form = Form::new().part("photo", part);
+        match client
+            .post(upload_url)
+            .timeout(Duration::from_secs(cfg.upload_timeout_secs.max(60)))
+            .multipart(form)
+            .send()
+            .await
+        {
+            Ok(response) => break response,
+            Err(error) => {
+                let transient = error.is_connect() || error.is_timeout();
+                let message = describe_reqwest(error);
+                if !transient || attempt >= max_attempts {
+                    return Err(format!("VK photo upload failed: {message}"));
+                }
+                tracing::warn!(
+                    attempt,
+                    max_attempts,
+                    error = %message,
+                    "VK photo upload failed; retrying"
+                );
+                tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
+            }
+        }
+    };
+    let uploaded: Value = upload_response
+        .json()
+        .await
+        .map_err(|e| format!("invalid VK upload response: {e}"))?;
+
+    let photo_value = uploaded.get("photo").cloned().unwrap_or(Value::Null);
+    let photo = photo_value
+        .as_str()
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| photo_value.to_string());
+    let server = uploaded
+        .get("server")
+        .map(|v| {
+            v.as_i64()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| v.to_string())
+        })
+        .unwrap_or_default();
+    let hash = uploaded
+        .get("hash")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let mut save = HashMap::new();
+    save.insert("photo".to_string(), photo);
+    save.insert("server".to_string(), server);
+    save.insert("hash".to_string(), hash);
+    if target.is_group {
+        save.insert("group_id".to_string(), target.owner_id.abs().to_string());
+    } else {
+        save.insert("user_id".to_string(), target.owner_id.to_string());
+    }
+
+    let saved = vk_call(client, cfg, token, "photos.saveWallPhoto", save).await?;
+    let first = saved
+        .get(0)
+        .ok_or_else(|| "VK did not return a saved photo".to_string())?;
+    let owner_id = first
+        .get("owner_id")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(target.owner_id);
+    let id = first
+        .get("id")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| "saved photo has no id".to_string())?;
+
+    Ok(format!("photo{owner_id}_{id}"))
+}
+
+async fn upload_wall_video(
+    state: &AppState,
+    client: &Client,
+    cfg: &Config,
+    token: &str,
+    target: &Target,
+    content_id: &str,
+    video: &VideoAttachment,
+) -> Result<String, String> {
+    let path = media_path(state, content_id).await?;
+
+    let mut params = HashMap::new();
+    if target.is_group {
+        params.insert("group_id".to_string(), target.owner_id.abs().to_string());
+    }
+    params.insert(
+        "name".to_string(),
+        video
+            .filename
+            .clone()
+            .unwrap_or_else(|| "video".to_string()),
+    );
+    params.insert("is_private".to_string(), "0".to_string());
+    params.insert("wallpost".to_string(), "0".to_string());
+
+    let saved = vk_call(client, cfg, token, "video.save", params).await?;
+    let upload_url = saved
+        .get("upload_url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "VK did not return a video upload URL".to_string())?;
+    let owner_id = saved
+        .get("owner_id")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(target.owner_id);
+    let video_id = saved
+        .get("video_id")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| "VK did not return a video id".to_string())?;
+
+    let length = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| format!("failed to stat video: {e}"))?
+        .len();
+
+    let upload_host = reqwest::Url::parse(upload_url)
+        .ok()
+        .and_then(|url| url.host_str().map(|host| host.to_string()))
+        .unwrap_or_default();
+    tracing::info!(host = %upload_host, bytes = length, "uploading video to VK");
+
+    let max_attempts = cfg.upload_retries.max(1);
+    let mut attempt = 0;
+    let response = loop {
+        attempt += 1;
+        let file = tokio::fs::File::open(&path)
+            .await
+            .map_err(|e| format!("failed to open video: {e}"))?;
+        let part = Part::stream_with_length(Body::wrap_stream(ReaderStream::new(file)), length)
+            .file_name(
+                video
+                    .filename
+                    .clone()
+                    .unwrap_or_else(|| "video.mp4".to_string()),
+            )
+            .mime_str(&video.mime)
+            .map_err(|e| format!("invalid video mime type: {e}"))?;
+        let form = Form::new().part("video_file", part);
+        match client
+            .post(upload_url)
+            .timeout(Duration::from_secs(cfg.upload_timeout_secs.max(60)))
+            .multipart(form)
+            .send()
+            .await
+        {
+            Ok(response) => break response,
+            Err(error) => {
+                let transient = error.is_connect() || error.is_timeout();
+                let message = describe_reqwest(error);
+                if !transient || attempt >= max_attempts {
+                    return Err(format!("VK video upload failed: {message}"));
+                }
+                tracing::warn!(
+                    attempt,
+                    max_attempts,
+                    error = %message,
+                    "VK video upload failed; retrying"
+                );
+                tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
+            }
+        }
+    };
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!(
+            "VK video upload failed: HTTP {status}: {}",
+            body.chars().take(300).collect::<String>()
+        ));
+    }
+    let lower = body.to_ascii_lowercase();
+    if lower.contains("<error") || lower.contains("\"error\"") {
+        return Err(format!(
+            "VK video upload failed: {}",
+            body.chars().take(300).collect::<String>()
+        ));
+    }
+
+    Ok(format!("video{owner_id}_{video_id}"))
+}
+
+async fn wall_post(
+    client: &Client,
+    cfg: &Config,
+    token: &str,
+    target: &Target,
+    message: Option<&str>,
+    attachments: Option<&str>,
+) -> Result<Value, String> {
+    let mut params = HashMap::new();
+    params.insert("owner_id".to_string(), target.owner_id.to_string());
+    if let Some(message) = message {
+        params.insert("message".to_string(), message.to_string());
+    }
+    if let Some(attachments) = attachments {
+        params.insert("attachments".to_string(), attachments.to_string());
+    }
+    if target.is_group {
+        params.insert("from_group".to_string(), "1".to_string());
+    }
+
+    let response = vk_call(client, cfg, token, "wall.post", params).await?;
+    let post_id = response.get("post_id").cloned().unwrap_or(Value::Null);
+    Ok(json!({
+        "owner_id": target.owner_id,
+        "post_id": post_id,
+        "url": format!(
+            "https://vk.com/wall{}_{}",
+            target.owner_id,
+            post_id.as_i64().unwrap_or_default()
+        ),
+    }))
+}
+
+pub async fn execute(
+    state: &AppState,
+    client: &Client,
+    cfg: &Config,
+    token: &str,
+    claim: &ClaimResponse,
+) -> Result<Value, String> {
+    let target = resolve_target(client, cfg, token, &claim.url).await?;
+    tracing::info!(
+        owner_id = target.owner_id,
+        is_group = target.is_group,
+        "resolved VK target"
+    );
+
+    match &claim.content {
+        ContentPayload::Text {
+            id,
+            text,
+            image,
+            video,
+        } => {
+            if let Some(video) = video {
+                let attachment =
+                    upload_wall_video(state, client, cfg, token, &target, id, video).await?;
+                wall_post(client, cfg, token, &target, Some(text), Some(&attachment)).await
+            } else if let Some(image) = image {
+                let bytes = load_media(state, id).await?;
+                let attachment = upload_wall_photo(
+                    client,
+                    cfg,
+                    token,
+                    &target,
+                    bytes,
+                    image.filename.as_deref(),
+                    &image.mime,
+                )
+                .await?;
+                wall_post(client, cfg, token, &target, Some(text), Some(&attachment)).await
+            } else {
+                wall_post(client, cfg, token, &target, Some(text), None).await
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_vk_profile_urls() {
+        assert_eq!(
+            parse_link("https://vk.ru/goboblin").unwrap(),
+            ParsedTarget::ScreenName("goboblin".into())
+        );
+        assert_eq!(
+            parse_link("https://vk.com/id12345").unwrap(),
+            ParsedTarget::Owner(12345)
+        );
+        assert_eq!(
+            parse_link("https://vk.com/club42").unwrap(),
+            ParsedTarget::Owner(-42)
+        );
+        assert_eq!(
+            parse_link("https://vk.com/public42").unwrap(),
+            ParsedTarget::Owner(-42)
+        );
+        assert_eq!(
+            parse_link("https://vk.com/goboblin?w=wall1_2").unwrap(),
+            ParsedTarget::ScreenName("goboblin".into())
+        );
+    }
+
+    #[test]
+    fn parses_owner_forms() {
+        assert_eq!(parse_link("12345").unwrap(), ParsedTarget::Owner(12345));
+        assert_eq!(parse_link("-12345").unwrap(), ParsedTarget::Owner(-12345));
+        assert_eq!(
+            parse_link("user:12345").unwrap(),
+            ParsedTarget::Owner(12345)
+        );
+        assert_eq!(
+            parse_link("group:12345").unwrap(),
+            ParsedTarget::Owner(-12345)
+        );
+    }
+
+    #[test]
+    fn rejects_object_links() {
+        assert!(parse_link("https://vk.com/wall-1_2").is_err());
+        assert!(parse_link("").is_err());
+    }
+}

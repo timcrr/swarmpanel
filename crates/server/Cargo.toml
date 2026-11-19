@@ -10,6 +10,8 @@ tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
 mongodb = "3.10"
 jsonwebtoken = "9"
 dotenvy = "0.15"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart", "stream"] }
+tokio-util = { version = "0.7", features = ["io"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -98,11 +98,11 @@
     </div>
     <div class="row" style="align-items:flex-end">
       <div style="flex:1;min-width:140px">
-        <label for="file">Изображение (необязательно)</label>
+        <label for="file">Изображение или видео (необязательно)</label>
         <input
           id="file"
           type="file"
-          accept="image/*"
+          accept="image/*,video/*"
           bind:this={fileInput}
           on:change={(e) => (file = e.currentTarget.files?.[0] ?? null)}
         />
@@ -136,13 +136,29 @@
               <td>
                 <div class="row" style="flex-wrap:nowrap">
                   {#if item.mime}
-                    <img class="thumb" src={mediaUrl(item._id)} alt={item.filename ?? 'image'} />
+                    {#if item.mime.startsWith('video/')}
+                      <video
+                        class="thumb"
+                        src={mediaUrl(item._id)}
+                        controls
+                        muted
+                        preload="metadata"
+                      ></video>
+                    {:else}
+                      <img class="thumb" src={mediaUrl(item._id)} alt={item.filename ?? 'image'} />
+                    {/if}
                   {/if}
                   <div class="truncate" style="min-width:0" title={item.text ?? ''}>{item.text}</div>
                 </div>
               </td>
               <td>
-                <span class="badge">{item.mime ? 'текст + фото' : 'текст'}</span>
+                <span class="badge">
+                  {item.mime
+                    ? item.mime.startsWith('video/')
+                      ? 'текст + видео'
+                      : 'текст + фото'
+                    : 'текст'}
+                </span>
                 {#if item.filename}
                   <div class="muted truncate" title={item.filename}>{item.filename}</div>
                 {/if}

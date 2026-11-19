@@ -13,6 +13,18 @@ pub struct Config {
     pub web_dir: String,
     pub reset_after_secs_default: i64,
     pub max_in_flight: i64,
+    pub vk_api_base: String,
+    pub vk_api_version: String,
+    pub request_timeout_secs: u64,
+    pub upload_timeout_secs: u64,
+    pub upload_retries: usize,
+    pub vk_force_ipv4: bool,
+    pub worker_enabled: bool,
+    pub worker_tick_secs: u64,
+    pub worker_min_delay_secs: u64,
+    pub worker_max_delay_secs: u64,
+    pub worker_max_concurrent: usize,
+    pub max_upload_mb: usize,
 }
 
 impl Config {
@@ -54,6 +66,50 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(4),
+            vk_api_base: env::var("VK_API_BASE")
+                .unwrap_or_else(|_| "https://api.vk.com/method".into()),
+            vk_api_version: env::var("VK_API_VERSION").unwrap_or_else(|_| "5.199".into()),
+            request_timeout_secs: env::var("REQUEST_TIMEOUT_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(30),
+            upload_timeout_secs: env::var("UPLOAD_TIMEOUT_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(900),
+            upload_retries: env::var("UPLOAD_RETRIES")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(3)
+                .clamp(1, 10),
+            vk_force_ipv4: env::var("VK_FORCE_IPV4")
+                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+                .unwrap_or(false),
+            worker_enabled: env::var("WORKER_ENABLED")
+                .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
+                .unwrap_or(true),
+            worker_tick_secs: env::var("WORKER_TICK_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(10),
+            worker_min_delay_secs: env::var("WORKER_MIN_DELAY_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(30),
+            worker_max_delay_secs: env::var("WORKER_MAX_DELAY_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(180),
+            worker_max_concurrent: env::var("WORKER_MAX_CONCURRENT")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(1)
+                .max(1),
+            max_upload_mb: env::var("MAX_UPLOAD_MB")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(512)
+                .max(1),
         }
     }
 }

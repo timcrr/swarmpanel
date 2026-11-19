@@ -20,11 +20,21 @@ pub enum ContentPayload {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         image: Option<ImageAttachment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        video: Option<VideoAttachment>,
     },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImageAttachment {
+    pub mime: String,
+    #[serde(default)]
+    pub filename: Option<String>,
+    pub media_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoAttachment {
     pub mime: String,
     #[serde(default)]
     pub filename: Option<String>,

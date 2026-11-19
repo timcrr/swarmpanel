@@ -116,10 +116,9 @@ pub async fn agent_auth(
     next: Next,
 ) -> Result<Response, StatusCode> {
     let token = token_from_request(&req).ok_or(StatusCode::UNAUTHORIZED)?;
-    let hash = hash_token(&token);
     let machine = state
         .machines
-        .find_one(doc! { "token_hash": hash })
+        .find_one(doc! { "access_token": &token })
         .await
         .map_err(|e| {
             tracing::error!(error = %e, "agent auth db error");
@@ -129,6 +128,13 @@ pub async fn agent_auth(
 
     if machine.status == "disabled" {
         return Err(StatusCode::FORBIDDEN);
+    }
+    if machine
+        .token_expires_at
+        .map(|expires| expires < mongodb::bson::DateTime::now())
+        .unwrap_or(false)
+    {
+        return Err(StatusCode::UNAUTHORIZED);
     }
 
     req.extensions_mut().insert(MachineAuth {

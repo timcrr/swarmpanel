@@ -7,17 +7,33 @@
 
   let stats: Stats | null = null;
   let assignments: AssignmentItem[] = [];
+  let workerRunning = false;
+  let workerBusy = false;
   let error = '';
   let timer: ReturnType<typeof setInterval>;
 
   async function load() {
     try {
-      const [s, a] = await Promise.all([api.stats(), api.assignments()]);
+      const [s, a, w] = await Promise.all([api.stats(), api.assignments(), api.workerStatus()]);
       stats = s;
       assignments = a;
+      workerRunning = w.running;
       error = '';
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  async function toggleWorker() {
+    workerBusy = true;
+    try {
+      const status = workerRunning ? await api.stopWorker() : await api.startWorker();
+      workerRunning = status.running;
+      await load();
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+    } finally {
+      workerBusy = false;
     }
   }
 
@@ -43,9 +59,21 @@
 <div class="page-head">
   <div>
     <h1>Обзор</h1>
-    <div class="sub">Сводка по пулам, аккаунтам и заданиям в реальном времени.</div>
+    <div class="sub">
+      Сводка по пулам, аккаунтам и заданиям в реальном времени. Процесс:
+      <strong>{workerRunning ? 'запущен' : 'остановлен'}</strong>.
+    </div>
   </div>
-  <button class="btn secondary" on:click={load}>Обновить</button>
+  <div class="row">
+    <button
+      class="btn {workerRunning ? 'danger' : ''}"
+      on:click={toggleWorker}
+      disabled={workerBusy}
+    >
+      {workerBusy ? '…' : workerRunning ? 'Остановить' : 'Запустить'}
+    </button>
+    <button class="btn secondary" on:click={load}>Обновить</button>
+  </div>
 </div>
 
 {#if error}<div class="alert">{error}</div>{/if}
@@ -89,7 +117,7 @@
 <div class="card">
   <h2>Последние задания</h2>
   {#if assignments.length === 0}
-    <div class="empty">Заданий пока нет. Добавьте ссылки, контент и VK аккаунты, затем запустите агента.</div>
+    <div class="empty">Заданий пока нет. Добавьте ссылки, контент и VK аккаунты, затем запустите процесс.</div>
   {:else}
     <div class="table-wrap">
       <table>

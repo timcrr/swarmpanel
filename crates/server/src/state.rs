@@ -1,4 +1,7 @@
-use std::sync::{atomic::AtomicI64, Arc};
+use std::sync::{
+    atomic::{AtomicBool, AtomicI64},
+    Arc,
+};
 
 use mongodb::{bson::doc, Database};
 
@@ -14,6 +17,8 @@ pub struct AppState {
     pub settings: mongodb::Collection<Settings>,
     pub revoked_tokens: mongodb::Collection<RevokedToken>,
     pub reset_after_secs: AtomicI64,
+    pub worker_running: AtomicBool,
+    pub worker_notify: tokio::sync::Notify,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -28,6 +33,8 @@ impl AppState {
             settings: db.collection("settings"),
             revoked_tokens: db.collection("revoked_tokens"),
             reset_after_secs: AtomicI64::new(0),
+            worker_running: AtomicBool::new(cfg.worker_enabled),
+            worker_notify: tokio::sync::Notify::new(),
             cfg,
         }
     }
@@ -58,9 +65,17 @@ pub async fn init_indexes(state: &AppState) -> anyhow::Result<()> {
         .create_index(unique(doc! { "hash": 1 }))
         .await?;
 
+    // VK tokens are stored in plaintext and are unique per account. Sparse so
+    // accounts whose token expired and was cleared do not collide on null.
+    let _ = state.machines.drop_index("token_hash_1").await;
     state
         .machines
-        .create_index(unique(doc! { "token_hash": 1 }))
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! { "access_token": 1 })
+                .options(IndexOptions::builder().unique(true).sparse(true).build())
+                .build(),
+        )
         .await?;
 
     // Older versions allowed only one active assignment per machine.

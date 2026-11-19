@@ -6,7 +6,7 @@ use mongodb::{
     bson::{doc, oid::ObjectId},
     options::ReturnDocument,
 };
-use swarm_shared::{ClaimResponse, ContentPayload, ImageAttachment};
+use swarm_shared::{ClaimResponse, ContentPayload, ImageAttachment, VideoAttachment};
 
 use crate::auth::MachineAuth;
 use crate::models::{Assignment, Content};
@@ -30,27 +30,50 @@ fn preview(content: &Content) -> String {
 }
 
 fn content_kind(content: &Content) -> String {
-    if content.storage_path.is_some() {
-        "text+image".to_string()
-    } else {
-        "text".to_string()
+    match (&content.storage_path, content.mime.as_deref()) {
+        (Some(_), Some(mime)) if mime.starts_with("video/") => "text+video".to_string(),
+        (Some(_), _) => "text+image".to_string(),
+        _ => "text".to_string(),
     }
 }
 
 fn claim_payload(assignment: &Assignment, content: &Content) -> ClaimResponse {
-    let image = content.storage_path.as_ref().map(|_| ImageAttachment {
-        mime: content
-            .mime
-            .clone()
-            .unwrap_or_else(|| "application/octet-stream".into()),
-        filename: content.filename.clone(),
-        media_url: format!("/api/agent/contents/{}/media", content.id.to_hex()),
-    });
+    let is_video = content
+        .mime
+        .as_deref()
+        .map(|mime| mime.starts_with("video/"))
+        .unwrap_or(false);
+    let media_url = format!("/api/agent/contents/{}/media", content.id.to_hex());
+    let image = if is_video {
+        None
+    } else {
+        content.storage_path.as_ref().map(|_| ImageAttachment {
+            mime: content
+                .mime
+                .clone()
+                .unwrap_or_else(|| "application/octet-stream".into()),
+            filename: content.filename.clone(),
+            media_url: media_url.clone(),
+        })
+    };
+    let video = if is_video {
+        content.storage_path.as_ref().map(|_| VideoAttachment {
+            mime: content
+                .mime
+                .clone()
+                .unwrap_or_else(|| "application/octet-stream".into()),
+            filename: content.filename.clone(),
+            media_url,
+        })
+    } else {
+        None
+    };
 
     let content_payload = ContentPayload::Text {
         id: content.id.to_hex(),
         text: content.text.clone().unwrap_or_default(),
         image,
+        video,
     };
 
     ClaimResponse {
@@ -430,6 +453,7 @@ async fn reap_once(state: &AppState) -> anyhow::Result<()> {
     }
 
     reset_used_items(state).await?;
+    crate::tokens::expire(state).await?;
     Ok(())
 }
 

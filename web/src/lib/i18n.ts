@@ -18,7 +18,9 @@ export function statusLabel(status: string): string {
 }
 
 export function contentKindLabel(kind: string): string {
-  return kind === 'text+image' ? 'текст + фото' : 'текст';
+  if (kind === 'text+image') return 'текст + фото';
+  if (kind === 'text+video') return 'текст + видео';
+  return 'текст';
 }
 
 export function formatDate(value?: string | null, fallback = '—'): string {

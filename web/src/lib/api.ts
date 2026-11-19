@@ -87,7 +87,7 @@ export interface LinkItem {
 
 export interface ContentItem {
   _id: string;
-  kind: 'text' | 'image';
+  kind: string;
   text?: string | null;
   filename?: string | null;
   mime?: string | null;
@@ -104,6 +104,9 @@ export interface MachineItem {
   last_seen_at?: string | null;
   completed: number;
   failed: number;
+  has_token?: boolean;
+  token_expired?: boolean;
+  token_expires_at?: string | null;
   created_at: string;
 }
 
@@ -126,6 +129,10 @@ export interface Stats {
   assignments: { in_progress: number; completed: number; failed: number; expired: number };
 }
 
+export interface WorkerStatus {
+  running: boolean;
+}
+
 export const api = {
   login: (username: string, password: string) =>
     request<{ token: string; username: string }>('/api/auth/login', {
@@ -136,6 +143,9 @@ export const api = {
   logout: () => request<null>('/api/auth/logout', { method: 'POST' }),
 
   stats: () => request<Stats>('/api/stats'),
+  workerStatus: () => request<WorkerStatus>('/api/worker'),
+  startWorker: () => request<WorkerStatus>('/api/worker/start', { method: 'POST' }),
+  stopWorker: () => request<WorkerStatus>('/api/worker/stop', { method: 'POST' }),
 
   links: () => request<LinkItem[]>('/api/links'),
   addLink: (url: string) =>

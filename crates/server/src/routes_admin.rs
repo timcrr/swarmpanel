@@ -13,6 +13,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use swarm_shared::{ImportUrlsRequest, LoginRequest, LoginResponse};
+use tokio::io::AsyncWriteExt;
+use tokio_util::io::ReaderStream;
 
 use crate::auth;
 use crate::claim;
@@ -261,32 +263,139 @@ pub async fn list_contents(State(state): State<SharedState>) -> Result<Json<Valu
     Ok(Json(to_json(&contents)))
 }
 
-fn extension_from(filename: Option<&str>, mime: Option<&str>) -> &'static str {
-    if let Some(filename) = filename {
-        if let Some(ext) = filename.rsplit_once('.').map(|(_, ext)| ext) {
-            let ext = ext.to_ascii_lowercase();
-            if matches!(
-                ext.as_str(),
-                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg"
-            ) {
-                return match ext.as_str() {
-                    "png" => "png",
-                    "gif" => "gif",
-                    "webp" => "webp",
-                    "bmp" => "bmp",
-                    "svg" => "svg",
-                    _ => "jpg",
-                };
-            }
-        }
+fn canonical_ext(ext: &str) -> Option<&'static str> {
+    Some(match ext {
+        "png" => "png",
+        "jpg" | "jpeg" => "jpg",
+        "gif" => "gif",
+        "webp" => "webp",
+        "bmp" => "bmp",
+        "svg" => "svg",
+        "mp4" => "mp4",
+        "m4v" => "m4v",
+        "mov" => "mov",
+        "webm" => "webm",
+        "mkv" => "mkv",
+        "avi" => "avi",
+        "3gp" => "3gp",
+        "3g2" => "3g2",
+        "mpg" | "mpeg" => "mpg",
+        "ts" => "ts",
+        "flv" => "flv",
+        "wmv" => "wmv",
+        _ => return None,
+    })
+}
+
+fn mime_for_ext(ext: &str) -> &'static str {
+    match ext {
+        "png" => "image/png",
+        "jpg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "mp4" => "video/mp4",
+        "m4v" => "video/x-m4v",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "3gp" => "video/3gpp",
+        "3g2" => "video/3gpp2",
+        "mpg" => "video/mpeg",
+        "ts" => "video/mp2t",
+        "flv" => "video/x-flv",
+        "wmv" => "video/x-ms-wmv",
+        _ => "application/octet-stream",
     }
-    match mime.unwrap_or("") {
+}
+
+fn ext_for_mime(mime: &str) -> Option<&'static str> {
+    let mime = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    Some(match mime.as_str() {
         "image/png" => "png",
+        "image/jpeg" => "jpg",
         "image/gif" => "gif",
         "image/webp" => "webp",
         "image/bmp" => "bmp",
         "image/svg+xml" => "svg",
-        _ => "jpg",
+        "video/mp4" => "mp4",
+        "video/x-m4v" => "m4v",
+        "video/quicktime" => "mov",
+        "video/webm" => "webm",
+        "video/x-matroska" => "mkv",
+        "video/x-msvideo" => "avi",
+        "video/3gpp" => "3gp",
+        "video/3gpp2" => "3g2",
+        "video/mpeg" => "mpg",
+        "video/mp2t" => "ts",
+        "video/x-flv" => "flv",
+        "video/x-ms-wmv" => "wmv",
+        _ => return None,
+    })
+}
+
+fn normalize_media(filename: Option<&str>, provided: Option<&str>) -> (&'static str, String) {
+    let from_name = filename
+        .and_then(|name| name.rsplit_once('.').map(|(_, ext)| ext))
+        .and_then(|ext| canonical_ext(&ext.to_ascii_lowercase()));
+    let provided = provided.map(str::trim).filter(|mime| !mime.is_empty());
+    let mime = match provided {
+        Some(mime) if mime != "application/octet-stream" => mime.to_string(),
+        _ => from_name
+            .map(|ext| mime_for_ext(ext).to_string())
+            .unwrap_or_else(|| "application/octet-stream".to_string()),
+    };
+    let ext = from_name.or_else(|| ext_for_mime(&mime)).unwrap_or("bin");
+    (ext, mime)
+}
+
+fn media_kind(mime: Option<&str>) -> &'static str {
+    match mime {
+        Some(mime) if mime.starts_with("video/") => "text+video",
+        Some(_) => "text+image",
+        None => "text",
+    }
+}
+
+async fn save_upload_field(
+    state: &SharedState,
+    id: ObjectId,
+    mut field: axum::extract::multipart::Field<'_>,
+) -> Result<(String, String, Option<String>), ApiError> {
+    let filename = field.file_name().map(|value| value.to_string());
+    let provided = field.content_type().map(|value| value.to_string());
+    let (ext, mime) = normalize_media(filename.as_deref(), provided.as_deref());
+    let disk_name = format!("{}.{}", id.to_hex(), ext);
+    tokio::fs::create_dir_all(&state.cfg.upload_dir)
+        .await
+        .map_err(internal)?;
+    let path = std::path::Path::new(&state.cfg.upload_dir).join(&disk_name);
+    let mut file = tokio::fs::File::create(&path).await.map_err(internal)?;
+    let mut total: u64 = 0;
+    while let Some(chunk) = field.chunk().await.map_err(internal)? {
+        total += chunk.len() as u64;
+        file.write_all(&chunk).await.map_err(internal)?;
+    }
+    file.flush().await.map_err(internal)?;
+    drop(file);
+    if total == 0 {
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err(bad("файл пуст"));
+    }
+    Ok((disk_name, mime, filename))
+}
+
+async fn cleanup_stored(state: &SharedState, stored: &Option<(String, String, Option<String>)>) {
+    if let Some((path, _, _)) = stored {
+        let _ =
+            tokio::fs::remove_file(std::path::Path::new(&state.cfg.upload_dir).join(path)).await;
     }
 }
 
@@ -294,23 +403,27 @@ pub async fn create_content(
     State(state): State<SharedState>,
     mut multipart: Multipart,
 ) -> Result<Json<Value>, ApiError> {
+    let id = ObjectId::new();
     let mut text: Option<String> = None;
-    let mut filename: Option<String> = None;
-    let mut file_mime: Option<String> = None;
-    let mut bytes: Option<Vec<u8>> = None;
+    let mut stored: Option<(String, String, Option<String>)> = None;
 
     while let Some(field) = multipart.next_field().await.map_err(internal)? {
         let field_name = field.name().unwrap_or("").to_string();
-        let file_name = field.file_name().map(|v| v.to_string());
-        let content_type = field.content_type().map(|v| v.to_string());
-        let data = field.bytes().await.map_err(internal)?;
-
         match field_name.as_str() {
-            "text" => text = Some(String::from_utf8_lossy(&data).to_string()),
-            "image" | "file" => {
-                filename = file_name;
-                file_mime = content_type;
-                bytes = Some(data.to_vec());
+            "text" => {
+                let data = field.bytes().await.map_err(internal)?;
+                text = Some(String::from_utf8_lossy(&data).to_string());
+            }
+            "image" | "file" | "video" => {
+                let new = save_upload_field(&state, id, field).await?;
+                if let Some((old, _, _)) = stored.replace(new.clone()) {
+                    if old != new.0 {
+                        let _ = tokio::fs::remove_file(
+                            std::path::Path::new(&state.cfg.upload_dir).join(old),
+                        )
+                        .await;
+                    }
+                }
             }
             _ => {}
         }
@@ -318,41 +431,22 @@ pub async fn create_content(
 
     let text = text.unwrap_or_default().trim().to_string();
     if text.is_empty() {
+        cleanup_stored(&state, &stored).await;
         return Err(bad("текст обязателен"));
     }
 
-    let id = ObjectId::new();
-    let created_at = chrono::Utc::now().to_rfc3339();
-    let mut storage_path = None;
-    let mut stored_mime = None;
-
-    if let Some(data) = bytes {
-        if data.is_empty() {
-            return Err(bad("файл изображения пуст"));
-        }
-        let mime_value = file_mime.unwrap_or_else(|| "application/octet-stream".to_string());
-        let ext = extension_from(filename.as_deref(), Some(&mime_value));
-        let disk_name = format!("{}.{}", id.to_hex(), ext);
-        tokio::fs::create_dir_all(&state.cfg.upload_dir)
-            .await
-            .map_err(internal)?;
-        tokio::fs::write(
-            std::path::Path::new(&state.cfg.upload_dir).join(&disk_name),
-            &data,
-        )
-        .await
-        .map_err(internal)?;
-        storage_path = Some(disk_name);
-        stored_mime = Some(mime_value);
-    }
-
+    let (storage_path, mime, filename) = match stored {
+        Some((disk_name, mime, filename)) => (Some(disk_name), Some(mime), filename),
+        None => (None, None, None),
+    };
+    let kind = media_kind(mime.as_deref()).to_string();
     let hash = format!("{:x}", Sha256::digest(text.as_bytes()));
     let content = Content {
         id,
-        kind: "text".to_string(),
+        kind,
         text: Some(text),
         filename,
-        mime: stored_mime,
+        mime,
         storage_path,
         hash: Some(hash),
         status: "available".to_string(),
@@ -360,7 +454,7 @@ pub async fn create_content(
         reserved_at: None,
         assignment_id: None,
         used_at: None,
-        created_at,
+        created_at: chrono::Utc::now().to_rfc3339(),
     };
 
     if let Err(error) = state.contents.insert_one(&content).await {
@@ -395,22 +489,25 @@ pub async fn update_content(
     }
 
     let mut text: Option<String> = None;
-    let mut filename: Option<String> = None;
-    let mut file_mime: Option<String> = None;
-    let mut bytes: Option<Vec<u8>> = None;
+    let mut stored: Option<(String, String, Option<String>)> = None;
 
     while let Some(field) = multipart.next_field().await.map_err(internal)? {
         let field_name = field.name().unwrap_or("").to_string();
-        let file_name = field.file_name().map(|v| v.to_string());
-        let content_type = field.content_type().map(|v| v.to_string());
-        let data = field.bytes().await.map_err(internal)?;
-
         match field_name.as_str() {
-            "text" => text = Some(String::from_utf8_lossy(&data).to_string()),
-            "image" | "file" => {
-                filename = file_name;
-                file_mime = content_type;
-                bytes = Some(data.to_vec());
+            "text" => {
+                let data = field.bytes().await.map_err(internal)?;
+                text = Some(String::from_utf8_lossy(&data).to_string());
+            }
+            "image" | "file" | "video" => {
+                let new = save_upload_field(&state, id, field).await?;
+                if let Some((old, _, _)) = stored.replace(new.clone()) {
+                    if old != new.0 {
+                        let _ = tokio::fs::remove_file(
+                            std::path::Path::new(&state.cfg.upload_dir).join(old),
+                        )
+                        .await;
+                    }
+                }
             }
             _ => {}
         }
@@ -418,6 +515,7 @@ pub async fn update_content(
 
     let text = text.unwrap_or_default().trim().to_string();
     if text.is_empty() {
+        cleanup_stored(&state, &stored).await;
         return Err(bad("текст обязателен"));
     }
 
@@ -427,26 +525,14 @@ pub async fn update_content(
     };
 
     let mut new_file: Option<String> = None;
-    if let Some(data) = bytes {
-        if data.is_empty() {
-            return Err(bad("файл изображения пуст"));
-        }
-        let mime_value = file_mime.unwrap_or_else(|| "application/octet-stream".to_string());
-        let ext = extension_from(filename.as_deref(), Some(&mime_value));
-        let disk_name = format!("{}.{}", id.to_hex(), ext);
-        tokio::fs::create_dir_all(&state.cfg.upload_dir)
-            .await
-            .map_err(internal)?;
-        tokio::fs::write(
-            std::path::Path::new(&state.cfg.upload_dir).join(&disk_name),
-            &data,
-        )
-        .await
-        .map_err(internal)?;
-        set.insert("storage_path", &disk_name);
-        set.insert("mime", &mime_value);
+    if let Some((disk, mime, filename)) = &stored {
+        set.insert("storage_path", disk.as_str());
+        set.insert("mime", mime.as_str());
         set.insert("filename", filename.clone().unwrap_or_default());
-        new_file = Some(disk_name);
+        set.insert("kind", media_kind(Some(mime.as_str())));
+        new_file = Some(disk.clone());
+    } else {
+        set.insert("kind", media_kind(content.mime.as_deref()));
     }
 
     if let Err(error) = state
@@ -494,18 +580,19 @@ pub(crate) async fn serve_media(state: &SharedState, id: ObjectId) -> Result<Res
         return Err(not_found("контент не найден"));
     };
     let Some(storage_path) = content.storage_path else {
-        return Err(not_found("у контента нет изображения"));
+        return Err(not_found("у контента нет медиа"));
     };
-    let bytes = tokio::fs::read(std::path::Path::new(&state.cfg.upload_dir).join(storage_path))
-        .await
-        .map_err(internal)?;
+    let path = std::path::Path::new(&state.cfg.upload_dir).join(storage_path);
+    let file = tokio::fs::File::open(&path).await.map_err(internal)?;
+    let length = file.metadata().await.map_err(internal)?.len();
     let mime = content
         .mime
         .unwrap_or_else(|| "application/octet-stream".into());
     Response::builder()
         .header("content-type", mime)
+        .header("content-length", length.to_string())
         .header("cache-control", "private, max-age=3600")
-        .body(Body::from(bytes))
+        .body(Body::from_stream(ReaderStream::new(file)))
         .map_err(internal)
 }
 
@@ -662,6 +749,24 @@ pub async fn get_settings(State(state): State<SharedState>) -> Json<Value> {
     }))
 }
 
+pub async fn get_worker(State(state): State<SharedState>) -> Json<Value> {
+    Json(json!({ "running": crate::settings::worker_running(&state) }))
+}
+
+pub async fn start_worker(State(state): State<SharedState>) -> Result<Json<Value>, ApiError> {
+    crate::settings::update_worker_running(&state, true)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({ "running": true })))
+}
+
+pub async fn stop_worker(State(state): State<SharedState>) -> Result<Json<Value>, ApiError> {
+    crate::settings::update_worker_running(&state, false)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({ "running": false })))
+}
+
 pub async fn update_settings(
     State(state): State<SharedState>,
     Json(body): Json<UpdateSettings>,
@@ -677,8 +782,28 @@ pub async fn update_settings(
 
 fn machine_view(machine: &Machine) -> Value {
     let mut value = to_json(machine);
+    let has_token = machine
+        .access_token
+        .as_deref()
+        .map(|token| !token.trim().is_empty())
+        .unwrap_or(false);
+    let expired = machine
+        .token_expires_at
+        .map(|expires| expires < mongodb::bson::DateTime::now())
+        .unwrap_or(false);
+    let expires_at = machine
+        .token_expires_at
+        .and_then(|expires| chrono::DateTime::from_timestamp_millis(expires.timestamp_millis()))
+        .map(|expires| expires.to_rfc3339());
     if let Some(object) = value.as_object_mut() {
-        object.remove("token_hash");
+        object.remove("access_token");
+        object.remove("token_expires_at");
+        object.insert("has_token".into(), Value::Bool(has_token));
+        object.insert("token_expired".into(), Value::Bool(has_token && expired));
+        object.insert(
+            "token_expires_at".into(),
+            expires_at.map(Value::String).unwrap_or(Value::Null),
+        );
     }
     value
 }
@@ -705,17 +830,18 @@ pub async fn create_machine(
         return Err(bad("токен доступа обязателен"));
     }
 
-    let token_hash = auth::hash_token(&access_token);
+    let id = ObjectId::new();
     let name = body
         .name
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| format!("VK {}", &token_hash[..8]));
+        .unwrap_or_else(|| format!("VK {}", &id.to_hex()[..8]));
 
     let machine = Machine {
-        id: ObjectId::new(),
+        id,
         name,
-        token_hash,
+        access_token: Some(access_token),
+        token_expires_at: Some(crate::tokens::next_midnight_gmt3()),
         status: "offline".to_string(),
         vk_user_id: None,
         screen_name: None,
@@ -760,7 +886,11 @@ pub async fn rotate_machine_token(
         .machines
         .update_one(
             doc! { "_id": id },
-            doc! { "$set": { "token_hash": auth::hash_token(&access_token), "status": "offline" } },
+            doc! { "$set": {
+                "access_token": access_token,
+                "token_expires_at": crate::tokens::next_midnight_gmt3(),
+                "status": "offline"
+            } },
         )
         .await
     {

@@ -359,7 +359,15 @@ async fn execute(client: &Client, cfg: &Config, claim: &ClaimResponse) -> Result
     );
 
     match &claim.content {
-        ContentPayload::Text { text, image, .. } => {
+        ContentPayload::Text {
+            text, image, video, ..
+        } => {
+            if video.is_some() {
+                return Err(
+                    "external swarm-agent does not support video content; use the server worker"
+                        .to_string(),
+                );
+            }
             if let Some(image) = image {
                 let bytes = download_media(client, cfg, &image.media_url).await?;
                 let attachment = upload_wall_photo(

@@ -77,7 +77,7 @@
 <div class="page-head">
   <div>
     <h1>VK аккаунты</h1>
-    <div class="sub">Аккаунты, которые агенты используют для получения заданий.</div>
+    <div class="sub">Аккаунты, под которыми сервер сам публикует задания из пулов.</div>
   </div>
   <button class="btn secondary" on:click={load}>Обновить</button>
 </div>
@@ -88,9 +88,9 @@
   <form class="card" on:submit|preventDefault={create}>
     <h2>Добавить аккаунт</h2>
     <p class="muted" style="font-size:12px;margin-top:0">
-      Токен используется агентом и для панели, и для VK. Панель хранит только его хеш и
-      <strong>не проверяет</strong> токен через VK, поэтому IP-привязка не мешает. Если VK
-      отклонит запрос с IP агента — это проблема агента.
+      Сервер хранит токен и сам публикует в VK с IP сервера, поэтому токен должен быть
+      действителен для этого IP. Через API токен не возвращается. Меняйте его вручную,
+      когда он истечёт (например, раз в сутки), — следующий цикл подхватит новый токен.
     </p>
 
     <div class="field">
@@ -126,7 +126,18 @@
           <tbody>
             {#each machines as machine}
               <tr>
-                <td>{machine.name}</td>
+                <td>
+                  {machine.name}
+                  {#if machine.has_token === false}
+                    <span class="muted"> · нет токена</span>
+                  {:else if machine.token_expired}
+                    <span class="muted"> · токен истёк</span>
+                  {:else if machine.token_expires_at}
+                    <div class="muted" style="font-size:12px">
+                      до {formatDate(machine.token_expires_at)}
+                    </div>
+                  {/if}
+                </td>
                 <td><span class="badge {machine.status}">{statusLabel(machine.status)}</span></td>
                 <td class="muted">{formatDate(machine.last_seen_at, 'никогда')}</td>
                 <td>{machine.completed} / {machine.failed}</td>
