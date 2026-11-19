@@ -14,9 +14,18 @@ use crate::config::Config;
 use crate::state::AppState;
 
 /// Turn a reqwest error into something that includes the real transport cause
-/// (DNS, TLS, connect, timeout) instead of just "error sending request".
+/// (DNS, TLS, connect, timeout) instead of just "error sending request". The
+/// URL query is dropped so signed upload URLs do not end up in the logs.
 fn describe_reqwest(error: reqwest::Error) -> String {
-    let mut message = error.to_string();
+    let mut message = match error.url() {
+        Some(url) => format!(
+            "request failed: {}://{}{}",
+            url.scheme(),
+            url.host_str().unwrap_or_default(),
+            url.path()
+        ),
+        None => error.to_string(),
+    };
     let mut source = std::error::Error::source(&error);
     while let Some(cause) = source {
         message.push_str(": ");

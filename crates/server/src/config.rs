@@ -19,7 +19,7 @@ pub struct Config {
     pub upload_timeout_secs: u64,
     pub upload_retries: usize,
     pub vk_force_ipv4: bool,
-    pub worker_enabled: bool,
+    pub worker_autostart: bool,
     pub worker_tick_secs: u64,
     pub worker_min_delay_secs: u64,
     pub worker_max_delay_secs: u64,
@@ -85,9 +85,9 @@ impl Config {
             vk_force_ipv4: env::var("VK_FORCE_IPV4")
                 .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
                 .unwrap_or(false),
-            worker_enabled: env::var("WORKER_ENABLED")
-                .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
-                .unwrap_or(true),
+            worker_autostart: env::var("WORKER_AUTOSTART")
+                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+                .unwrap_or(false),
             worker_tick_secs: env::var("WORKER_TICK_SECS")
                 .ok()
                 .and_then(|v| v.parse().ok())

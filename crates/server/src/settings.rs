@@ -16,7 +16,7 @@ pub async fn load_or_init(state: &SharedState) -> anyhow::Result<()> {
             let settings = Settings {
                 id: SETTINGS_ID.to_string(),
                 reset_after_secs: state.cfg.reset_after_secs_default,
-                worker_running: Some(state.cfg.worker_enabled),
+                worker_running: Some(state.cfg.worker_autostart),
                 updated_at: chrono::Utc::now().to_rfc3339(),
             };
             state.settings.insert_one(&settings).await?;
@@ -27,10 +27,20 @@ pub async fn load_or_init(state: &SharedState) -> anyhow::Result<()> {
     state
         .reset_after_secs
         .store(settings.reset_after_secs, Ordering::Relaxed);
-    state.worker_running.store(
-        settings.worker_running.unwrap_or(state.cfg.worker_enabled),
-        Ordering::Relaxed,
-    );
+
+    // The worker never resumes just because it was running before a restart.
+    // Only an explicit WORKER_AUTOSTART=true starts it automatically.
+    let autostart = state.cfg.worker_autostart;
+    state.worker_running.store(autostart, Ordering::Relaxed);
+    if settings.worker_running != Some(autostart) {
+        state
+            .settings
+            .update_one(
+                doc! { "_id": SETTINGS_ID },
+                doc! { "$set": { "worker_running": autostart } },
+            )
+            .await?;
+    }
     Ok(())
 }
 
@@ -65,6 +75,11 @@ pub async fn update_worker_running(state: &SharedState, running: bool) -> anyhow
         .upsert(true)
         .await?;
     state.worker_running.store(running, Ordering::Relaxed);
+    if running {
+        // Signals the worker that the first cycle after (re)start must not wait.
+        state.worker_start_seq.fetch_add(1, Ordering::Relaxed);
+    }
+    tracing::info!(running, "server-side worker toggled");
     state.worker_notify.notify_waiters();
     Ok(())
 }

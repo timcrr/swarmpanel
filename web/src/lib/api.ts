@@ -133,6 +133,14 @@ export interface WorkerStatus {
   running: boolean;
 }
 
+export interface LogEntry {
+  id: number;
+  ts: string;
+  level: 'info' | 'warn' | 'error';
+  target: string;
+  message: string;
+}
+
 export const api = {
   login: (username: string, password: string) =>
     request<{ token: string; username: string }>('/api/auth/login', {
@@ -146,6 +154,8 @@ export const api = {
   workerStatus: () => request<WorkerStatus>('/api/worker'),
   startWorker: () => request<WorkerStatus>('/api/worker/start', { method: 'POST' }),
   stopWorker: () => request<WorkerStatus>('/api/worker/stop', { method: 'POST' }),
+  logs: (after: number, limit = 300) =>
+    request<{ entries: LogEntry[] }>(`/api/logs?after=${after}&limit=${limit}`),
 
   links: () => request<LinkItem[]>('/api/links'),
   addLink: (url: string) =>

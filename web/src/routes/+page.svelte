@@ -73,6 +73,7 @@
       {workerBusy ? '…' : workerRunning ? 'Остановить' : 'Запустить'}
     </button>
     <button class="btn secondary" on:click={load}>Обновить</button>
+    <a class="btn secondary" href="/runs">Логи</a>
   </div>
 </div>
 

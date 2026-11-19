@@ -3,6 +3,7 @@ mod claim;
 mod config;
 mod error;
 mod json;
+mod logs;
 mod models;
 mod routes_admin;
 mod routes_agent;
@@ -27,7 +28,7 @@ use tower_http::{
     services::{ServeDir, ServeFile},
     trace::TraceLayer,
 };
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 use crate::config::Config;
 use crate::state::{init_indexes, AppState, SharedState};
@@ -76,6 +77,7 @@ fn router(state: SharedState) -> Router {
         .route("/worker", get(routes_admin::get_worker))
         .route("/worker/start", post(routes_admin::start_worker))
         .route("/worker/stop", post(routes_admin::stop_worker))
+        .route("/logs", get(routes_admin::get_logs))
         .route(
             "/settings",
             get(routes_admin::get_settings).put(routes_admin::update_settings),
@@ -132,6 +134,8 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
+        .finish()
+        .with(logs::CaptureLayer)
         .init();
 
     let cfg = Config::from_env();

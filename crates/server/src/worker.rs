@@ -69,6 +69,8 @@ pub fn spawn(state: SharedState) {
         let mut running: HashSet<ObjectId> = HashSet::new();
         let mut next_run: HashMap<ObjectId, Instant> = HashMap::new();
         let mut warned_no_token: HashSet<ObjectId> = HashSet::new();
+        let mut first_pending = true;
+        let mut last_start_seq = state.worker_start_seq.load(Ordering::Relaxed);
 
         let tick = Duration::from_secs(state.cfg.worker_tick_secs.max(1));
         let min_delay = state.cfg.worker_min_delay_secs;
@@ -87,6 +89,12 @@ pub fn spawn(state: SharedState) {
             while let Ok(id) = rx.try_recv() {
                 running.remove(&id);
                 next_run.insert(id, Instant::now() + random_delay(min_delay, max_delay));
+            }
+
+            let start_seq = state.worker_start_seq.load(Ordering::Relaxed);
+            if start_seq != last_start_seq {
+                last_start_seq = start_seq;
+                first_pending = true;
             }
 
             if !is_running(&state) {
@@ -158,6 +166,8 @@ pub fn spawn(state: SharedState) {
                 }
 
                 running.insert(machine.id);
+                let skip_delay = first_pending;
+                first_pending = false;
 
                 let state = state.clone();
                 let client = client.clone();
@@ -174,12 +184,13 @@ pub fn spawn(state: SharedState) {
                         let _ = tx.send(machine_id);
                         return;
                     }
-                    // Random gap between account executions while holding the
-                    // global slot, so only one account posts at a time (by
-                    // default) and the next one waits 30-180 s.
-                    tokio::select! {
-                        _ = tokio::time::sleep(random_delay(min_delay, max_delay)) => {}
-                        _ = state.worker_notify.notified() => {}
+                    // The first cycle after starting runs immediately; every
+                    // later one waits a random 30-180 s.
+                    if !skip_delay {
+                        tokio::select! {
+                            _ = tokio::time::sleep(random_delay(min_delay, max_delay)) => {}
+                            _ = state.worker_notify.notified() => {}
+                        }
                     }
                     if !is_running(&state) {
                         drop(permit);

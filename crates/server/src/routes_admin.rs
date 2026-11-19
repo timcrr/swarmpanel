@@ -753,6 +753,19 @@ pub async fn get_worker(State(state): State<SharedState>) -> Json<Value> {
     Json(json!({ "running": crate::settings::worker_running(&state) }))
 }
 
+pub async fn get_logs(Query(query): Query<HashMap<String, String>>) -> Json<Value> {
+    let after = query
+        .get("after")
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
+    let limit = query
+        .get("limit")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(200)
+        .clamp(1, 1000);
+    Json(json!({ "entries": crate::logs::recent(after, limit) }))
+}
+
 pub async fn start_worker(State(state): State<SharedState>) -> Result<Json<Value>, ApiError> {
     crate::settings::update_worker_running(&state, true)
         .await

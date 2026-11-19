@@ -1,5 +1,5 @@
 use std::sync::{
-    atomic::{AtomicBool, AtomicI64},
+    atomic::{AtomicBool, AtomicI64, AtomicU64},
     Arc,
 };
 
@@ -18,6 +18,7 @@ pub struct AppState {
     pub revoked_tokens: mongodb::Collection<RevokedToken>,
     pub reset_after_secs: AtomicI64,
     pub worker_running: AtomicBool,
+    pub worker_start_seq: AtomicU64,
     pub worker_notify: tokio::sync::Notify,
 }
 
@@ -33,7 +34,8 @@ impl AppState {
             settings: db.collection("settings"),
             revoked_tokens: db.collection("revoked_tokens"),
             reset_after_secs: AtomicI64::new(0),
-            worker_running: AtomicBool::new(cfg.worker_enabled),
+            worker_running: AtomicBool::new(cfg.worker_autostart),
+            worker_start_seq: AtomicU64::new(0),
             worker_notify: tokio::sync::Notify::new(),
             cfg,
         }

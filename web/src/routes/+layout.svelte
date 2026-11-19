@@ -36,6 +36,9 @@
       <a class="nav-link" class:active={$page.url.pathname === '/'} href="/">
         <span class="label-text">Обзор</span>
       </a>
+      <a class="nav-link" class:active={$page.url.pathname.startsWith('/runs')} href="/runs">
+        <span class="label-text">Запуски</span>
+      </a>
       <a class="nav-link" class:active={$page.url.pathname.startsWith('/machines')} href="/machines">
         <span class="label-text">VK аккаунты</span>
       </a>
