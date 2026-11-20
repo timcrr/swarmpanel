@@ -1,40 +1,34 @@
-use chrono::{Duration, FixedOffset, TimeZone, Utc};
 use mongodb::bson::{doc, DateTime};
 
 use crate::state::AppState;
 
-/// Tokens live until the next 00:00 GMT+3, which is 21:00 UTC.
-pub fn next_midnight_gmt3() -> DateTime {
-    let tz = FixedOffset::east_opt(3 * 3600).expect("valid GMT+3 offset");
-    let now = Utc::now();
-    let local = now.with_timezone(&tz);
-    let midnight = tz
-        .from_local_datetime(&local.date_naive().and_hms_opt(0, 0, 0).expect("valid time"))
-        .single()
-        .expect("valid local midnight");
-    let next = if midnight > now {
-        midnight
-    } else {
-        midnight + Duration::days(1)
-    };
-    DateTime::from_millis(next.timestamp_millis())
+/// Turns VK's `expires_in` (seconds) into an absolute expiry. `0` (offline /
+/// non-expiring token) or a negative value means "no TTL".
+pub fn expiry_from_secs(seconds: i64) -> Option<DateTime> {
+    if seconds <= 0 {
+        return None;
+    }
+    Some(DateTime::from_millis(
+        DateTime::now().timestamp_millis() + seconds * 1000,
+    ))
 }
 
 /// Assigns a TTL to legacy tokens and clears tokens once they expire. Clearing
 /// keeps the account (links/content/history) but makes the worker skip it until
 /// a new token is pasted.
 pub async fn expire(state: &AppState) -> anyhow::Result<()> {
-    let next = next_midnight_gmt3();
-    state
-        .machines
-        .update_many(
-            doc! {
-                "access_token": { "$type": "string" },
-                "token_expires_at": { "$exists": false }
-            },
-            doc! { "$set": { "token_expires_at": next } },
-        )
-        .await?;
+    if let Some(expires) = expiry_from_secs(state.cfg.default_token_ttl_secs) {
+        state
+            .machines
+            .update_many(
+                doc! {
+                    "access_token": { "$type": "string" },
+                    "token_expires_at": { "$exists": false }
+                },
+                doc! { "$set": { "token_expires_at": expires } },
+            )
+            .await?;
+    }
 
     let cleared = state
         .machines
@@ -58,14 +52,17 @@ pub async fn expire(state: &AppState) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Timelike;
 
     #[test]
-    fn next_midnight_is_in_the_future_and_at_21_utc() {
-        let next = next_midnight_gmt3();
-        let secs = next.timestamp_millis() / 1000;
-        assert!(secs > Utc::now().timestamp());
-        let utc = chrono::DateTime::from_timestamp(secs, 0).expect("valid timestamp");
-        assert_eq!((utc.hour(), utc.minute(), utc.second()), (21, 0, 0));
+    fn zero_or_negative_means_no_expiry() {
+        assert!(expiry_from_secs(0).is_none());
+        assert!(expiry_from_secs(-60).is_none());
+    }
+
+    #[test]
+    fn positive_seconds_produce_future_expiry() {
+        let expires = expiry_from_secs(3600).expect("expiry");
+        let delta = expires.timestamp_millis() - DateTime::now().timestamp_millis();
+        assert!((3_500_000..=3_700_000).contains(&delta), "delta {delta}");
     }
 }

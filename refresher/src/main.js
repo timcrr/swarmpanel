@@ -1,0 +1,677 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import readline from 'node:readline/promises';
+import { chromium } from 'playwright';
+
+const PANEL_URL = (process.env.PANEL_URL || 'http://localhost:8080').replace(/\/+$/, '');
+const PANEL_USERNAME = process.env.PANEL_USERNAME || process.env.ADMIN_USERNAME || 'admin';
+const PANEL_PASSWORD = process.env.PANEL_PASSWORD || process.env.ADMIN_PASSWORD || 'secureadmin';
+const ACCOUNTS_FILE = process.env.ACCOUNTS_FILE || path.resolve('accounts.json');
+const PROFILES_DIR = process.env.PROFILES_DIR || path.resolve('profiles');
+const VK_API_BASE = process.env.VK_API_BASE || 'https://api.vk.com/method';
+const VK_API_VERSION = process.env.VK_API_VERSION || '5.199';
+const DEFAULT_SCOPE = process.env.VK_SCOPE || 'wall,photos,video,offline';
+const DEFAULT_CLIENT_ID = process.env.VK_CLIENT_ID || '';
+
+const REFRESH_INTERVAL_SECS = Number(process.env.REFRESH_INTERVAL_SECS || 3600);
+const REFRESH_BEFORE_SECS = Number(process.env.REFRESH_BEFORE_SECS || 21600);
+const INITIAL_DELAY_SECS = Number(process.env.INITIAL_DELAY_SECS || 30);
+const REFRESH_TIMEOUT_SECS = Number(process.env.REFRESH_TIMEOUT_SECS || 180);
+const LOGIN_TIMEOUT_SECS = Number(process.env.LOGIN_TIMEOUT_SECS || 900);
+const LOGIN_START_URL = process.env.LOGIN_START_URL || 'https://vk.com/';
+const USER_AGENT = process.env.USER_AGENT || '';
+const IGNORE_HTTPS_ERRORS = ['1', 'true', 'yes'].includes(
+  String(process.env.IGNORE_HTTPS_ERRORS || '').toLowerCase()
+);
+const PROXY_SERVER = process.env.PROXY_SERVER || process.env.HTTPS_PROXY || process.env.ALL_PROXY || '';
+const PROXY_USERNAME = process.env.PROXY_USERNAME || '';
+const PROXY_PASSWORD = process.env.PROXY_PASSWORD || '';
+const BROWSER_CHANNEL = process.env.BROWSER_CHANNEL || '';
+const EXTRA_ARGS = (process.env.CHROMIUM_ARGS || '').split(/\s+/).filter(Boolean);
+const REWRITE_REDIRECT = process.env.VK_AUTH_REWRITE_REDIRECT === 'true';
+const NO_SANDBOX = ['1', 'true', 'yes'].includes(
+  String(process.env.NO_SANDBOX || '').toLowerCase()
+);
+
+function log(...args) {
+  console.log(new Date().toISOString(), ...args);
+}
+
+function isVkHost(url) {
+  try {
+    const host = new URL(url).hostname;
+    if (/^(st\d*-|st\.|r3-test\.)/.test(host)) return false;
+    return /(^|\.)(vk\.com|vk\.ru|vk\.me|userapi\.com|mycdn\.me|vkid\.ru)$/.test(host);
+  } catch {
+    return false;
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function loadAccounts() {
+  const raw = await fs.readFile(ACCOUNTS_FILE, 'utf8');
+  const parsed = JSON.parse(raw);
+  const accounts = Array.isArray(parsed) ? parsed : parsed.accounts;
+  if (!Array.isArray(accounts) || accounts.length === 0) {
+    throw new Error(`${ACCOUNTS_FILE}: no accounts configured`);
+  }
+  return accounts;
+}
+
+function profileDir(account) {
+  const name = account.profile || account.name;
+  if (!name) throw new Error('each account needs "name" or "profile"');
+  return path.resolve(PROFILES_DIR, name);
+}
+
+function authorizeUrl(account, sessionDomain) {
+  let url;
+  if (account.authorize_url) {
+    url = account.authorize_url;
+  } else {
+    const clientId = account.client_id || DEFAULT_CLIENT_ID;
+    if (!clientId) {
+      throw new Error(
+        `account ${account.name}: set "authorize_url" or "client_id" (or VK_CLIENT_ID)`
+      );
+    }
+    const params = new URLSearchParams({
+      client_id: clientId,
+      display: 'page',
+      redirect_uri: 'https://oauth.vk.com/blank.html',
+      scope: account.scope || DEFAULT_SCOPE,
+      response_type: 'token',
+      v: VK_API_VERSION,
+      revoke: '1'
+    });
+    url = `https://oauth.vk.com/authorize?${params.toString()}`;
+  }
+
+  const mode = process.env.VK_AUTH_DOMAIN || 'auto';
+  const useRu = mode === 'vk.ru' || (mode === 'auto' && sessionDomain === 'vk.ru');
+  if (!useRu) return url;
+
+  try {
+    const parsed = new URL(url);
+    if (/(^|\.)vk\.com$/.test(parsed.hostname)) {
+      parsed.hostname = parsed.hostname.replace(/vk\.com$/, 'vk.ru');
+    }
+    const redirect = parsed.searchParams.get('redirect_uri');
+    if (redirect) {
+      try {
+        const target = new URL(redirect);
+        if (REWRITE_REDIRECT) {
+          if (/(^|\.)vk\.com$/.test(target.hostname)) {
+            target.hostname = target.hostname.replace(/vk\.com$/, 'vk.ru');
+          }
+        } else if (/(^|\.)vk\.ru$/.test(target.hostname)) {
+          // Keep the app's registered oauth.vk.com/blank.html redirect so it
+          // does not return 405 on oauth.vk.ru.
+          target.hostname = target.hostname.replace(/vk\.ru$/, 'vk.com');
+        }
+        parsed.searchParams.set('redirect_uri', target.toString());
+      } catch {
+        // keep the original redirect_uri
+      }
+    }
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
+function parseTokenUrl(urlString) {
+  let url;
+  try {
+    url = new URL(urlString);
+  } catch {
+    return null;
+  }
+  if (!url.href.includes('blank.html')) return null;
+  const params = new URLSearchParams(url.hash.replace(/^#/, ''));
+  const accessToken = params.get('access_token');
+  if (!accessToken) return null;
+  const expiresRaw = params.get('expires_in');
+  const expiresIn = expiresRaw === null ? undefined : Number(expiresRaw);
+  const userId = params.get('user_id');
+  return { accessToken, expiresIn, userId };
+}
+
+async function panelToken() {
+  if (process.env.PANEL_TOKEN) return process.env.PANEL_TOKEN;
+  const response = await fetch(`${PANEL_URL}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: PANEL_USERNAME, password: PANEL_PASSWORD })
+  });
+  if (!response.ok) throw new Error(`panel login failed: HTTP ${response.status}`);
+  const data = await response.json();
+  if (!data?.token) throw new Error('panel login returned no token');
+  return data.token;
+}
+
+async function panelRequest(pathname, token, options = {}) {
+  const response = await fetch(`${PANEL_URL}${pathname}`, {
+    ...options,
+    headers: {
+      authorization: `Bearer ${token}`,
+      ...(options.body ? { 'content-type': 'application/json' } : {}),
+      ...(options.headers || {})
+    }
+  });
+  const text = await response.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  if (!response.ok) {
+    throw new Error(
+      `panel ${pathname}: HTTP ${response.status} ${
+        typeof data === 'string' ? data : JSON.stringify(data)
+      }`
+    );
+  }
+  return data;
+}
+
+async function vkUser(token) {
+  const params = new URLSearchParams({
+    access_token: token,
+    v: VK_API_VERSION,
+    fields: 'screen_name'
+  });
+  const response = await fetch(`${VK_API_BASE}/users.get?${params}`);
+  const data = await response.json();
+  if (data.error) {
+    throw new Error(`VK error ${data.error.error_code}: ${data.error.error_msg}`);
+  }
+  return data.response?.[0] ?? null;
+}
+
+async function isLoginPage(page) {
+  const url = page.url();
+  if (url.includes('login.vk.com') || url.includes('vk.com/login')) {
+    return true;
+  }
+  const selectors = [
+    'input[name="login"]',
+    '#index_email',
+    'input[name="email"]',
+    'input[name="identifier"]',
+    'input[autocomplete="username"]'
+  ];
+  for (const selector of selectors) {
+    if ((await page.locator(selector).count()) > 0) return true;
+  }
+  return false;
+}
+
+async function vkSessionDomain(context) {
+  const cookies = await context.cookies();
+  const names = new Set(['remixsid', 'remixsid_domain', 'remix_userid', 'remix_userkey']);
+  let family = null;
+  for (const cookie of cookies) {
+    if (!cookie.value || !names.has(cookie.name)) continue;
+    if (/vk\.ru$/.test(cookie.domain)) return 'vk.ru';
+    if (/vk\.com$/.test(cookie.domain)) family = 'vk.com';
+  }
+  return family;
+}
+
+async function waitForVkLogin(context, page, timeoutSecs) {
+  const deadline = Date.now() + timeoutSecs * 1000;
+  while (Date.now() < deadline) {
+    if (await vkSessionDomain(context)) return true;
+    await page.waitForTimeout(1000);
+  }
+  return false;
+}
+
+async function clickConsent(page) {
+  const selectors = [
+    'button:has-text("Разрешить")',
+    'button:has-text("Продолжить")',
+    'button:has-text("Allow")',
+    'button:has-text("Continue")',
+    'input[type="submit"][value*="Разрешить"]'
+  ];
+  for (const selector of selectors) {
+    const button = page.locator(selector).first();
+    if ((await button.count()) > 0) {
+      try {
+        await button.click({ timeout: 2000 });
+        log('clicked consent button');
+        return true;
+      } catch {
+        // not clickable yet
+      }
+    }
+  }
+  return false;
+}
+
+async function captureToken(page, { interactive, timeoutSecs }) {
+  const cdp = await page.context().newCDPSession(page).catch(() => null);
+
+  return new Promise((resolve, reject) => {
+    let finished = false;
+    let poll;
+    let timer;
+    let blankSince = 0;
+    let lastConsentAt = 0;
+    let announced = false;
+
+    const cleanup = () => {
+      page.off('framenavigated', onFrame);
+      page.off('request', onRequest);
+      page.off('response', onResponse);
+      if (poll) clearInterval(poll);
+      if (timer) clearTimeout(timer);
+    };
+    const finish = (token) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      resolve(token);
+    };
+    const fail = (error) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      reject(error);
+    };
+    const check = (url) => {
+      const token = parseTokenUrl(url);
+      if (token) finish(token);
+    };
+
+    const onFrame = (frame) => {
+      if (frame === page.mainFrame()) check(frame.url());
+    };
+    const onRequest = (request) => check(request.url());
+    const onResponse = (response) => {
+      check(response.url());
+      if (response.status() >= 300 && response.status() < 400) {
+        const location = response.headers()['location'];
+        if (location) {
+          try {
+            check(new URL(location, response.url()).href);
+          } catch {
+            // malformed Location header
+          }
+        }
+      }
+    };
+
+    page.on('framenavigated', onFrame);
+    page.on('request', onRequest);
+    page.on('response', onResponse);
+
+    const checkCurrentUrls = async () => {
+      let cdpUrl = null;
+      check(page.url());
+      const href = await page.evaluate(() => window.location.href).catch(() => null);
+      if (href) check(href);
+      if (cdp) {
+        try {
+          const history = await cdp.send('Page.getNavigationHistory');
+          const entry = history.entries?.[history.currentIndex];
+          if (entry?.url) {
+            cdpUrl = entry.url;
+            check(entry.url);
+          }
+        } catch {
+          // CDP not available
+        }
+        try {
+          const tree = await cdp.send('Page.getFrameTree');
+          if (tree?.frameTree?.frame?.url) {
+            cdpUrl = tree.frameTree.frame.url;
+            check(tree.frameTree.frame.url);
+          }
+        } catch {
+          // CDP not available
+        }
+      }
+      return { pageUrl: page.url(), href, cdpUrl };
+    };
+
+    poll = setInterval(async () => {
+      if (finished) return;
+      try {
+        const { pageUrl, href, cdpUrl } = await checkCurrentUrls();
+        const combined = `${pageUrl ?? ''} ${href ?? ''} ${cdpUrl ?? ''}`;
+        if (combined.includes('blank.html')) {
+          if (!blankSince) blankSince = Date.now();
+          if (!announced) {
+            log('token page detected; waiting for automatic capture (Ctrl+C only after this step)');
+            announced = true;
+          }
+          if (interactive && Date.now() - blankSince > 5000) {
+            return fail(new Error('could not read access_token from the address bar'));
+          }
+        } else {
+          blankSince = 0;
+          const login = await isLoginPage(page).catch(() => false);
+          if (login && !interactive) {
+            return fail(new Error('browser session expired; run the "login" command again'));
+          }
+          if (!login) {
+            const clicked = await clickConsent(page).catch(() => false);
+            if (clicked) lastConsentAt = Date.now();
+          }
+        }
+        if (interactive && lastConsentAt && Date.now() - lastConsentAt > 15000 && !blankSince) {
+          return fail(new Error('could not read access_token after consent'));
+        }
+      } catch {
+        // page may be navigating; keep polling
+      }
+    }, 300);
+
+    timer = setTimeout(
+      () =>
+        fail(
+          new Error(
+            'timed out waiting for access_token; if VK shows "Unknown method passed", try another app/client_id from vkhost and log in at vk.com first'
+          )
+        ),
+      timeoutSecs * 1000
+    );
+  });
+}
+
+async function promptManualToken() {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = (
+      await rl.question(
+        'Не удалось поймать токен автоматически. Вставьте access_token или URL из адресной строки (Enter — отмена): '
+      )
+    ).trim();
+    if (!answer) return null;
+    const fromUrl = parseTokenUrl(answer);
+    if (fromUrl) return fromUrl;
+    const hash = answer.indexOf('#');
+    const query = hash >= 0 ? answer.slice(hash + 1) : answer;
+    const params = new URLSearchParams(query);
+    const accessToken = params.get('access_token');
+    if (accessToken) {
+      const expiresRaw = params.get('expires_in');
+      return {
+        accessToken,
+        expiresIn: expiresRaw === null ? undefined : Number(expiresRaw),
+        userId: params.get('user_id')
+      };
+    }
+    return { accessToken: answer, expiresIn: undefined, userId: undefined };
+  } finally {
+    rl.close();
+  }
+}
+
+async function runAccount(account, { interactive, machine, panelAuth }) {
+  const dir = profileDir(account);
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+
+  const headless = interactive
+    ? process.env.HEADLESS === 'true'
+    : process.env.HEADLESS !== 'false';
+  log(`${interactive ? 'login' : 'refresh'} ${account.name} (headless=${headless})`);
+
+  const proxy = PROXY_SERVER
+    ? {
+        server: PROXY_SERVER,
+        ...(PROXY_USERNAME ? { username: PROXY_USERNAME } : {}),
+        ...(PROXY_PASSWORD ? { password: PROXY_PASSWORD } : {})
+      }
+    : undefined;
+  if (proxy) {
+    log(`using proxy ${PROXY_SERVER.replace(/\/\/.*@/, '//***@')}`);
+  }
+  if (BROWSER_CHANNEL) log(`browser channel=${BROWSER_CHANNEL}`);
+
+  const args = ['--disable-quic', ...EXTRA_ARGS];
+  if (NO_SANDBOX) args.push('--no-sandbox');
+
+  const context = await chromium.launchPersistentContext(dir, {
+    headless,
+    locale: 'ru-RU',
+    timezoneId: 'Europe/Moscow',
+    viewport: { width: 1280, height: 900 },
+    ignoreHTTPSErrors: IGNORE_HTTPS_ERRORS,
+    args,
+    ...(USER_AGENT ? { userAgent: USER_AGENT } : {}),
+    ...(BROWSER_CHANNEL ? { channel: BROWSER_CHANNEL } : {}),
+    ...(proxy ? { proxy } : {})
+  });
+
+  // VK redirects to blank.html with the token in the fragment and some servers
+  // answer that POST with 405, which aborts the navigation in Chromium. Serve a
+  // local blank page so the URL (including #access_token) is committed.
+  await context.route(
+    (url) => url.pathname.endsWith('/blank.html'),
+    (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: '<!doctype html><html><head><meta charset="utf-8"><title>ok</title></head><body>ok</body></html>'
+      })
+  );
+
+  try {
+    const page = context.pages()[0] || (await context.newPage());
+    page.on('console', (message) => {
+      if (message.type() !== 'error') return;
+      const text = message.text();
+      if (
+        text.includes('Permissions policy violation') ||
+        text.includes('Ignoring duplicate Content-Security-Policy') ||
+        text.includes('Access to font') ||
+        text.includes('CORS policy') ||
+        text.includes('Failed to load resource')
+      ) {
+        return;
+      }
+      log(`page console: ${text}`);
+    });
+    page.on('pageerror', (error) => log(`page error: ${error.message}`));
+    page.on('requestfailed', (request) => {
+      const reason = request.failure()?.errorText || 'failed';
+      if (reason.includes('ERR_ABORTED')) return;
+      if (!isVkHost(request.url())) return;
+      log(`request failed: ${reason} ${request.url()}`);
+    });
+    page.on('response', (response) => {
+      if (response.status() < 400) return;
+      if (!isVkHost(response.url())) return;
+      if (response.url().includes('/css/al/')) return;
+      log(`HTTP ${response.status()} ${response.url()}`);
+    });
+
+    let sessionDomain = await vkSessionDomain(context);
+    log(`VK session: ${sessionDomain ?? 'none'}`);
+
+    if (interactive && process.env.SKIP_VK_HOME !== '1' && !sessionDomain) {
+      log(`opening ${LOGIN_START_URL}; log in to VK in the browser window`);
+      await page
+        .goto(LOGIN_START_URL, { waitUntil: 'domcontentloaded', timeout: 60000 })
+        .catch((error) => log(`navigation: ${error.message}`));
+      const ok = await waitForVkLogin(context, page, LOGIN_TIMEOUT_SECS);
+      if (!ok) throw new Error('VK login was not completed in time');
+      sessionDomain = await vkSessionDomain(context);
+      log(`VK session detected (${sessionDomain ?? 'unknown'}), opening OAuth authorize URL`);
+    }
+
+    const url = authorizeUrl(account, sessionDomain);
+    log(`authorize url: ${url}`);
+    log(`authorize host: ${new URL(url).hostname}`);
+    await page
+      .goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 })
+      .catch((error) => log(`navigation: ${error.message}`));
+
+    const timeoutSecs = interactive ? LOGIN_TIMEOUT_SECS : REFRESH_TIMEOUT_SECS;
+    let tokenInfo;
+    try {
+      tokenInfo = await captureToken(page, { interactive, timeoutSecs });
+    } catch (error) {
+      if (!interactive || !process.stdin.isTTY) throw error;
+      log(`auto-capture failed: ${error.message}`);
+      tokenInfo = await promptManualToken();
+      if (!tokenInfo) throw error;
+    }
+
+    let user = null;
+    try {
+      user = await vkUser(tokenInfo.accessToken);
+      log(
+        `token ok: user_id=${user?.id ?? tokenInfo.userId ?? '?'} screen_name=${
+          user?.screen_name ?? ''
+        }`
+      );
+    } catch (error) {
+      log(`VK validation skipped (${error.message}); rotating anyway`);
+    }
+
+    const payload = { access_token: tokenInfo.accessToken };
+    if (Number.isFinite(tokenInfo.expiresIn)) payload.expires_in = tokenInfo.expiresIn;
+    if (user?.id) payload.vk_user_id = user.id;
+    if (user?.screen_name) payload.screen_name = user.screen_name;
+
+    if (machine) {
+      await panelRequest(`/api/machines/${machine._id}/rotate`, panelAuth, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      });
+      log(`rotated ${account.name} in panel (expires_in=${tokenInfo.expiresIn ?? 'default'})`);
+    } else if (interactive) {
+      await panelRequest('/api/machines', panelAuth, {
+        method: 'POST',
+        body: JSON.stringify({ name: account.name, ...payload })
+      });
+      log(`created ${account.name} in panel (expires_in=${tokenInfo.expiresIn ?? 'default'})`);
+    } else {
+      throw new Error('account is not registered in the panel; run login first');
+    }
+  } finally {
+    await context.close();
+  }
+}
+
+function findMachine(machines, account) {
+  if (account.machine_id) {
+    const byId = machines.find((machine) => machine._id === account.machine_id);
+    if (byId) return byId;
+  }
+  return machines.find((machine) => machine.name === account.name);
+}
+
+function shouldRefresh(machine) {
+  if (!machine) return true;
+  if (!machine.has_token) return true;
+  if (!machine.token_expires_at) return false;
+  const expires = Date.parse(machine.token_expires_at);
+  if (!Number.isFinite(expires)) return true;
+  return expires - Date.now() <= REFRESH_BEFORE_SECS * 1000;
+}
+
+async function refreshAll(nameFilter) {
+  const accounts = (await loadAccounts()).filter(
+    (account) => !nameFilter || account.name === nameFilter
+  );
+  if (accounts.length === 0) throw new Error(`account ${nameFilter} not found in ${ACCOUNTS_FILE}`);
+
+  const panelAuth = await panelToken();
+  const machines = await panelRequest('/api/machines', panelAuth);
+
+  let failed = 0;
+  for (const account of accounts) {
+    const machine = findMachine(machines, account);
+    if (!machine) {
+      log(`ERROR ${account.name}: not found in panel`);
+      failed += 1;
+      continue;
+    }
+    if (!shouldRefresh(machine)) {
+      log(`skip ${account.name}: token is valid until ${machine.token_expires_at}`);
+      continue;
+    }
+    try {
+      await runAccount(account, { interactive: false, machine, panelAuth });
+    } catch (error) {
+      log(`ERROR ${account.name}: ${error.message}`);
+      failed += 1;
+    }
+  }
+  return failed;
+}
+
+async function loginAccount(name) {
+  const accounts = await loadAccounts();
+  const account = accounts.find((item) => item.name === name);
+  if (!account) throw new Error(`account ${name} not found in ${ACCOUNTS_FILE}`);
+  const panelAuth = await panelToken();
+  const machines = await panelRequest('/api/machines', panelAuth);
+  const machine = findMachine(machines, account);
+  await runAccount(account, { interactive: true, machine, panelAuth });
+}
+
+async function main() {
+  const [command, arg] = process.argv.slice(2);
+
+  if (command === 'login') {
+    if (!arg) throw new Error('usage: node src/main.js login <account-name>');
+    await loginAccount(arg);
+    return;
+  }
+
+  if (command === 'refresh') {
+    const failed = await refreshAll(arg);
+    if (failed > 0) process.exitCode = 1;
+    return;
+  }
+
+  if (command === 'status') {
+    const panelAuth = await panelToken();
+    const machines = await panelRequest('/api/machines', panelAuth);
+    for (const machine of machines) {
+      log(
+        `${machine.name}: has_token=${machine.has_token} expires_at=${
+          machine.token_expires_at ?? 'none'
+        } vk_user_id=${machine.vk_user_id ?? '?'} status=${machine.status}`
+      );
+    }
+    return;
+  }
+
+  if (command === 'daemon') {
+    log(
+      `daemon started: interval=${REFRESH_INTERVAL_SECS}s, refresh when < ${REFRESH_BEFORE_SECS}s left`
+    );
+    await sleep(INITIAL_DELAY_SECS * 1000);
+    for (;;) {
+      try {
+        const failed = await refreshAll();
+        if (failed > 0) log(`cycle finished with ${failed} error(s)`);
+      } catch (error) {
+        log(`cycle failed: ${error.message}`);
+      }
+      await sleep(REFRESH_INTERVAL_SECS * 1000);
+    }
+  }
+
+  console.log(
+    'usage: node src/main.js login <name> | refresh [name] | status | daemon'
+  );
+  process.exitCode = 2;
+}
+
+main().catch((error) => {
+  log(`FATAL ${error.message}`);
+  process.exitCode = 1;
+});

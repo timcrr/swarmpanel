@@ -1,0 +1,15 @@
+{
+  "name": "swarmpanel-token-refresher",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "login": "node src/main.js login",
+    "refresh": "node src/main.js refresh",
+    "status": "node src/main.js status",
+    "daemon": "node src/main.js daemon"
+  },
+  "dependencies": {
+    "playwright": "1.65.1"
+  }
+}

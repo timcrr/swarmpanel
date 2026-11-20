@@ -25,6 +25,7 @@ pub struct Config {
     pub worker_max_delay_secs: u64,
     pub worker_max_concurrent: usize,
     pub max_upload_mb: usize,
+    pub default_token_ttl_secs: i64,
 }
 
 impl Config {
@@ -110,6 +111,11 @@ impl Config {
                 .and_then(|v| v.parse::<usize>().ok())
                 .unwrap_or(512)
                 .max(1),
+            default_token_ttl_secs: env::var("DEFAULT_TOKEN_TTL_SECS")
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(86_400)
+                .max(0),
         }
     }
 }

@@ -36,6 +36,9 @@ data/
 # Frontend
 node_modules/
 web/node_modules/
+refresher/node_modules/
+refresher/profiles/
+refresher/accounts.json
 web/.svelte-kit/
 web/build/
 .svelte-kit/

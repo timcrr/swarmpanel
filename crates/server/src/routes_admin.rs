@@ -33,11 +33,23 @@ pub struct CreateMachine {
     #[serde(default)]
     name: Option<String>,
     access_token: String,
+    #[serde(default)]
+    expires_in: Option<i64>,
+    #[serde(default)]
+    vk_user_id: Option<i64>,
+    #[serde(default)]
+    screen_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateMachineToken {
     access_token: String,
+    #[serde(default)]
+    expires_in: Option<i64>,
+    #[serde(default)]
+    vk_user_id: Option<i64>,
+    #[serde(default)]
+    screen_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,6 +69,10 @@ pub struct UpdateSettings {
 
 fn parse_id(raw: &str) -> Result<ObjectId, ApiError> {
     ObjectId::parse_str(raw).map_err(|_| bad("некорректный id"))
+}
+
+fn token_expiry(state: &SharedState, expires_in: Option<i64>) -> Option<mongodb::bson::DateTime> {
+    crate::tokens::expiry_from_secs(expires_in.unwrap_or(state.cfg.default_token_ttl_secs))
 }
 
 pub async fn login(
@@ -854,10 +870,10 @@ pub async fn create_machine(
         id,
         name,
         access_token: Some(access_token),
-        token_expires_at: Some(crate::tokens::next_midnight_gmt3()),
+        token_expires_at: token_expiry(&state, body.expires_in),
         status: "offline".to_string(),
-        vk_user_id: None,
-        screen_name: None,
+        vk_user_id: body.vk_user_id,
+        screen_name: body.screen_name.filter(|value| !value.trim().is_empty()),
         last_seen_at: None,
         current_assignment_id: None,
         completed: 0,
@@ -895,18 +911,31 @@ pub async fn rotate_machine_token(
         return Err(bad("токен доступа обязателен"));
     }
 
-    if let Err(error) = state
-        .machines
-        .update_one(
-            doc! { "_id": id },
-            doc! { "$set": {
-                "access_token": access_token,
-                "token_expires_at": crate::tokens::next_midnight_gmt3(),
-                "status": "offline"
-            } },
-        )
-        .await
-    {
+    let expires = token_expiry(&state, body.expires_in);
+    let mut set = doc! {
+        "access_token": access_token,
+        "status": "offline"
+    };
+    if let Some(user_id) = body.vk_user_id {
+        set.insert("vk_user_id", user_id);
+    }
+    if let Some(screen_name) = body.screen_name.filter(|value| !value.trim().is_empty()) {
+        set.insert("screen_name", screen_name);
+    }
+    let mut update = doc! {};
+    match expires {
+        Some(expires) => {
+            set.insert("token_expires_at", expires);
+        }
+        None => {
+            // Explicit null means "no expiry" and is distinct from a legacy
+            // document where the field is missing.
+            set.insert("token_expires_at", mongodb::bson::Bson::Null);
+        }
+    }
+    update.insert("$set", set);
+
+    if let Err(error) = state.machines.update_one(doc! { "_id": id }, update).await {
         if error.to_string().contains("11000") {
             return Err(conflict("этот токен доступа уже добавлен"));
         }

@@ -6,6 +6,7 @@
   let machines: MachineItem[] = [];
   let name = '';
   let accessToken = '';
+  let tokenHours = 24;
   let error = '';
   let busy = false;
 
@@ -26,9 +27,13 @@
     busy = true;
     error = '';
     try {
-      await api.createMachine(name.trim() || null, accessToken.trim());
+      const hours = Number(tokenHours);
+      const expiresIn =
+        Number.isFinite(hours) && hours >= 0 ? Math.round(hours * 3600) : undefined;
+      await api.createMachine(name.trim() || null, accessToken.trim(), expiresIn);
       name = '';
       accessToken = '';
+      tokenHours = 24;
       await load();
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -42,8 +47,13 @@
       `Вставьте новый VK access token для ${machine.name}.\nСтарый токен перестанет работать.`
     );
     if (!token || !token.trim()) return;
+    const hoursRaw = prompt('Срок жизни токена, часы (0 = бессрочно)', '24');
+    if (hoursRaw === null) return;
+    const hours = Number(hoursRaw.replace(',', '.'));
+    const expiresIn =
+      Number.isFinite(hours) && hours >= 0 ? Math.round(hours * 3600) : undefined;
     try {
-      await api.rotateMachine(machine._id, token.trim());
+      await api.rotateMachine(machine._id, token.trim(), expiresIn);
       await load();
     } catch (e) {
       alert(e instanceof Error ? e.message : String(e));
@@ -100,6 +110,10 @@
     <div class="field">
       <label for="token">VK access token</label>
       <textarea id="token" bind:value={accessToken} placeholder="вставьте access_token"></textarea>
+    </div>
+    <div class="field">
+      <label for="hours">Срок жизни, часы (0 = бессрочно)</label>
+      <input id="hours" type="number" min="0" step="1" bind:value={tokenHours} />
     </div>
 
     <button class="btn" type="submit" disabled={busy}>

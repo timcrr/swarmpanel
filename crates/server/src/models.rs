@@ -69,8 +69,8 @@ pub struct Machine {
     #[serde(rename = "_id")]
     pub id: ObjectId,
     pub name: String,
-    /// VK access token in plaintext, used by the server-side worker. Cleared by
-    /// the token TTL at 00:00 GMT+3. Never serialized to API clients.
+    /// VK access token in plaintext, used by the server-side worker. Cleared
+    /// when `token_expires_at` passes. Never serialized to API clients.
     #[serde(default)]
     pub access_token: Option<String>,
     /// When the token stops being usable. Missing on legacy records.

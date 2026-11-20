@@ -32,6 +32,7 @@ services:
       CLAIM_LEASE_SECS: ${CLAIM_LEASE_SECS:-120}
       RESET_AFTER_SECS: ${RESET_AFTER_SECS:-3600}
       MAX_IN_FLIGHT_PER_MACHINE: ${MAX_IN_FLIGHT_PER_MACHINE:-4}
+      DEFAULT_TOKEN_TTL_SECS: ${DEFAULT_TOKEN_TTL_SECS:-86400}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-512}
       VK_API_BASE: ${VK_API_BASE:-https://api.vk.com/method}
       VK_API_VERSION: ${VK_API_VERSION:-5.199}
@@ -65,6 +66,42 @@ services:
         condition: service_healthy
     ports:
       - "${PANEL_PORT:-8080}:80"
+
+  # Opt-in Playwright sidecar: refreshes VK tokens via saved browser profiles.
+  # Start with: docker compose --profile refresher up -d
+  refresher:
+    profiles: ["refresher"]
+    build:
+      context: refresher
+    restart: unless-stopped
+    environment:
+      PANEL_URL: http://server:8080
+      PANEL_USERNAME: ${ADMIN_USERNAME:-admin}
+      PANEL_PASSWORD: ${ADMIN_PASSWORD:-secureadmin}
+      ACCOUNTS_FILE: /config/accounts.json
+      PROFILES_DIR: /profiles
+      HEADLESS: "true"
+      REFRESH_INTERVAL_SECS: ${REFRESH_INTERVAL_SECS:-3600}
+      REFRESH_BEFORE_SECS: ${REFRESH_BEFORE_SECS:-21600}
+      INITIAL_DELAY_SECS: ${REFRESHER_INITIAL_DELAY_SECS:-30}
+      VK_CLIENT_ID: ${VK_CLIENT_ID:-}
+      VK_AUTH_DOMAIN: ${VK_AUTH_DOMAIN:-auto}
+      VK_AUTH_REWRITE_REDIRECT: ${VK_AUTH_REWRITE_REDIRECT:-false}
+      USER_AGENT: ${REFRESHER_USER_AGENT:-}
+      IGNORE_HTTPS_ERRORS: ${REFRESHER_IGNORE_HTTPS_ERRORS:-false}
+      PROXY_SERVER: ${REFRESHER_PROXY_SERVER:-}
+      PROXY_USERNAME: ${REFRESHER_PROXY_USERNAME:-}
+      PROXY_PASSWORD: ${REFRESHER_PROXY_PASSWORD:-}
+      BROWSER_CHANNEL: ${REFRESHER_BROWSER_CHANNEL:-}
+      CHROMIUM_ARGS: ${REFRESHER_CHROMIUM_ARGS:-}
+      NO_SANDBOX: ${REFRESHER_NO_SANDBOX:-false}
+      TZ: ${TZ:-Europe/Moscow}
+    volumes:
+      - ./refresher/accounts.json:/config/accounts.json:ro
+      - ./refresher/profiles:/profiles
+    depends_on:
+      server:
+        condition: service_healthy
 
 volumes:
   mongo_data:
