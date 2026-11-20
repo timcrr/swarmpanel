@@ -79,12 +79,14 @@ services:
       PANEL_USERNAME: ${ADMIN_USERNAME:-admin}
       PANEL_PASSWORD: ${ADMIN_PASSWORD:-secureadmin}
       ACCOUNTS_FILE: /config/accounts.json
+      ACCOUNTS_LIST: /config/accounts.txt
       PROFILES_DIR: /profiles
       HEADLESS: "true"
       REFRESH_INTERVAL_SECS: ${REFRESH_INTERVAL_SECS:-3600}
       REFRESH_BEFORE_SECS: ${REFRESH_BEFORE_SECS:-21600}
       INITIAL_DELAY_SECS: ${REFRESHER_INITIAL_DELAY_SECS:-30}
       VK_CLIENT_ID: ${VK_CLIENT_ID:-}
+      VK_AUTHORIZE_URL: ${VK_AUTHORIZE_URL:-}
       VK_AUTH_DOMAIN: ${VK_AUTH_DOMAIN:-auto}
       VK_AUTH_REWRITE_REDIRECT: ${VK_AUTH_REWRITE_REDIRECT:-false}
       USER_AGENT: ${REFRESHER_USER_AGENT:-}
@@ -97,7 +99,7 @@ services:
       NO_SANDBOX: ${REFRESHER_NO_SANDBOX:-false}
       TZ: ${TZ:-Europe/Moscow}
     volumes:
-      - ./refresher/accounts.json:/config/accounts.json:ro
+      - ./refresher:/config:ro
       - ./refresher/profiles:/profiles
     depends_on:
       server:

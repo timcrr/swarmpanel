@@ -1,17 +1,47 @@
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { chromium } from 'playwright';
+
+function loadEnvFiles() {
+  const candidates = [
+    path.resolve(process.cwd(), '.env'),
+    path.resolve(process.cwd(), '..', '.env')
+  ];
+  for (const file of candidates) {
+    if (!fsSync.existsSync(file)) continue;
+    for (const line of fsSync.readFileSync(file, 'utf8').split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#') || !trimmed.includes('=')) continue;
+      const index = trimmed.indexOf('=');
+      const key = trimmed.slice(0, index).trim();
+      let value = trimmed.slice(index + 1).trim();
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+      ) {
+        value = value.slice(1, -1);
+      }
+      if (key && !(key in process.env)) process.env[key] = value;
+    }
+  }
+}
+
+loadEnvFiles();
 
 const PANEL_URL = (process.env.PANEL_URL || 'http://localhost:8080').replace(/\/+$/, '');
 const PANEL_USERNAME = process.env.PANEL_USERNAME || process.env.ADMIN_USERNAME || 'admin';
 const PANEL_PASSWORD = process.env.PANEL_PASSWORD || process.env.ADMIN_PASSWORD || 'secureadmin';
 const ACCOUNTS_FILE = process.env.ACCOUNTS_FILE || path.resolve('accounts.json');
+const ACCOUNTS_LIST =
+  process.env.ACCOUNTS_LIST || path.resolve(path.dirname(ACCOUNTS_FILE), 'accounts.txt');
 const PROFILES_DIR = process.env.PROFILES_DIR || path.resolve('profiles');
 const VK_API_BASE = process.env.VK_API_BASE || 'https://api.vk.com/method';
 const VK_API_VERSION = process.env.VK_API_VERSION || '5.199';
 const DEFAULT_SCOPE = process.env.VK_SCOPE || 'wall,photos,video,offline';
 const DEFAULT_CLIENT_ID = process.env.VK_CLIENT_ID || '';
+const DEFAULT_AUTHORIZE_URL = process.env.VK_AUTHORIZE_URL || '';
 
 const REFRESH_INTERVAL_SECS = Number(process.env.REFRESH_INTERVAL_SECS || 3600);
 const REFRESH_BEFORE_SECS = Number(process.env.REFRESH_BEFORE_SECS || 21600);
@@ -51,14 +81,71 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function readJsonAccounts() {
+  try {
+    const raw = await fs.readFile(ACCOUNTS_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    const accounts = Array.isArray(parsed) ? parsed : parsed.accounts;
+    if (!Array.isArray(accounts)) {
+      throw new Error(`${ACCOUNTS_FILE}: expected an array or { "accounts": [...] }`);
+    }
+    return accounts.filter((account) => account && account.name);
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+async function readListAccounts() {
+  try {
+    const raw = await fs.readFile(ACCOUNTS_LIST, 'utf8');
+    return raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith('#'))
+      .map((name) => ({ name, profile: name }));
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
 async function loadAccounts() {
-  const raw = await fs.readFile(ACCOUNTS_FILE, 'utf8');
-  const parsed = JSON.parse(raw);
-  const accounts = Array.isArray(parsed) ? parsed : parsed.accounts;
-  if (!Array.isArray(accounts) || accounts.length === 0) {
-    throw new Error(`${ACCOUNTS_FILE}: no accounts configured`);
+  const list = await readListAccounts();
+  const json = await readJsonAccounts();
+  const merged = new Map();
+  for (const account of list) merged.set(account.name, account);
+  for (const account of json) {
+    merged.set(account.name, { ...(merged.get(account.name) || {}), ...account });
+  }
+  const accounts = [...merged.values()];
+  if (accounts.length === 0) {
+    throw new Error(
+      `no accounts: add names to ${ACCOUNTS_LIST} or entries to ${ACCOUNTS_FILE}`
+    );
   }
   return accounts;
+}
+
+async function addAccounts(names) {
+  const cleaned = names.map((name) => name.trim()).filter(Boolean);
+  if (cleaned.length === 0) {
+    throw new Error('usage: node src/main.js add <name> [name...]');
+  }
+  const existing = await readListAccounts();
+  const all = [...new Set([...existing.map((account) => account.name), ...cleaned])];
+  await fs.mkdir(path.dirname(ACCOUNTS_LIST), { recursive: true });
+  await fs.writeFile(ACCOUNTS_LIST, `${all.join('\n')}\n`, 'utf8');
+  return all;
+}
+
+async function listAccounts() {
+  const accounts = await loadAccounts();
+  for (const account of accounts) {
+    const dir = profileDir(account);
+    const exists = fsSync.existsSync(dir);
+    log(`${account.name}: profile=${dir} ${exists ? '(exists)' : '(not created)'}`);
+  }
 }
 
 function profileDir(account) {
@@ -71,11 +158,13 @@ function authorizeUrl(account, sessionDomain) {
   let url;
   if (account.authorize_url) {
     url = account.authorize_url;
+  } else if (DEFAULT_AUTHORIZE_URL) {
+    url = DEFAULT_AUTHORIZE_URL;
   } else {
     const clientId = account.client_id || DEFAULT_CLIENT_ID;
     if (!clientId) {
       throw new Error(
-        `account ${account.name}: set "authorize_url" or "client_id" (or VK_CLIENT_ID)`
+        `account ${account.name}: set "authorize_url"/"client_id", or VK_AUTHORIZE_URL/VK_CLIENT_ID`
       );
     }
     const params = new URLSearchParams({
@@ -611,22 +700,47 @@ async function refreshAll(nameFilter) {
   return failed;
 }
 
-async function loginAccount(name) {
+async function loginAccounts(names) {
   const accounts = await loadAccounts();
-  const account = accounts.find((item) => item.name === name);
-  if (!account) throw new Error(`account ${name} not found in ${ACCOUNTS_FILE}`);
+  const targets = names.length
+    ? accounts.filter((account) => names.includes(account.name))
+    : accounts;
+  if (targets.length === 0) {
+    throw new Error(`accounts not found: ${names.join(', ')}`);
+  }
   const panelAuth = await panelToken();
   const machines = await panelRequest('/api/machines', panelAuth);
-  const machine = findMachine(machines, account);
-  await runAccount(account, { interactive: true, machine, panelAuth });
+  let failed = 0;
+  for (const account of targets) {
+    const machine = findMachine(machines, account);
+    try {
+      await runAccount(account, { interactive: true, machine, panelAuth });
+    } catch (error) {
+      failed += 1;
+      log(`ERROR ${account.name}: ${error.message}`);
+    }
+  }
+  return failed;
 }
 
 async function main() {
   const [command, arg] = process.argv.slice(2);
 
   if (command === 'login') {
-    if (!arg) throw new Error('usage: node src/main.js login <account-name>');
-    await loginAccount(arg);
+    const names = process.argv.slice(3);
+    const failed = await loginAccounts(names);
+    if (failed > 0) process.exitCode = 1;
+    return;
+  }
+
+  if (command === 'add') {
+    const all = await addAccounts(process.argv.slice(3));
+    log(`accounts list (${ACCOUNTS_LIST}): ${all.join(', ')}`);
+    return;
+  }
+
+  if (command === 'list') {
+    await listAccounts();
     return;
   }
 
@@ -666,7 +780,7 @@ async function main() {
   }
 
   console.log(
-    'usage: node src/main.js login <name> | refresh [name] | status | daemon'
+    'usage: node src/main.js add <name...> | list | login [name...] | refresh [name] | status | daemon'
   );
   process.exitCode = 2;
 }

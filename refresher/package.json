@@ -4,6 +4,8 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "add": "node src/main.js add",
+    "list": "node src/main.js list",
     "login": "node src/main.js login",
     "refresh": "node src/main.js refresh",
     "status": "node src/main.js status",

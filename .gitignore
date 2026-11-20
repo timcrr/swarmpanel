@@ -39,6 +39,7 @@ web/node_modules/
 refresher/node_modules/
 refresher/profiles/
 refresher/accounts.json
+refresher/accounts.txt
 web/.svelte-kit/
 web/build/
 .svelte-kit/
