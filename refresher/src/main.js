@@ -354,6 +354,7 @@ async function captureToken(page, { interactive, timeoutSecs }) {
     let blankSince = 0;
     let lastConsentAt = 0;
     let announced = false;
+    const startedAt = Date.now();
 
     const cleanup = () => {
       page.off('framenavigated', onFrame);
@@ -453,6 +454,9 @@ async function captureToken(page, { interactive, timeoutSecs }) {
           if (!login) {
             const clicked = await clickConsent(page).catch(() => false);
             if (clicked) lastConsentAt = Date.now();
+            if (interactive && Date.now() - startedAt > 20000) {
+              return fail(new Error('could not read access_token after 20s'));
+            }
           }
         }
         if (interactive && lastConsentAt && Date.now() - lastConsentAt > 15000 && !blankSince) {
@@ -475,6 +479,26 @@ async function captureToken(page, { interactive, timeoutSecs }) {
   });
 }
 
+function tokenFromString(input) {
+  const value = input.trim();
+  if (!value) return null;
+  const fromUrl = parseTokenUrl(value);
+  if (fromUrl) return fromUrl;
+  const hash = value.indexOf('#');
+  const query = hash >= 0 ? value.slice(hash + 1) : value;
+  const params = new URLSearchParams(query);
+  const accessToken = params.get('access_token');
+  if (accessToken) {
+    const expiresRaw = params.get('expires_in');
+    return {
+      accessToken,
+      expiresIn: expiresRaw === null ? undefined : Number(expiresRaw),
+      userId: params.get('user_id')
+    };
+  }
+  return { accessToken: value, expiresIn: undefined, userId: undefined };
+}
+
 async function promptManualToken() {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
@@ -483,24 +507,57 @@ async function promptManualToken() {
         'Не удалось поймать токен автоматически. Вставьте access_token или URL из адресной строки (Enter — отмена): '
       )
     ).trim();
-    if (!answer) return null;
-    const fromUrl = parseTokenUrl(answer);
-    if (fromUrl) return fromUrl;
-    const hash = answer.indexOf('#');
-    const query = hash >= 0 ? answer.slice(hash + 1) : answer;
-    const params = new URLSearchParams(query);
-    const accessToken = params.get('access_token');
-    if (accessToken) {
-      const expiresRaw = params.get('expires_in');
-      return {
-        accessToken,
-        expiresIn: expiresRaw === null ? undefined : Number(expiresRaw),
-        userId: params.get('user_id')
-      };
-    }
-    return { accessToken: answer, expiresIn: undefined, userId: undefined };
+    const token = tokenFromString(answer);
+    if (!token) return null;
+    log('token received manually');
+    return token;
   } finally {
     rl.close();
+  }
+}
+
+async function navigate(page, url, label) {
+  try {
+    await page.goto(url, { waitUntil: 'commit', timeout: 60000 });
+  } catch (error) {
+    if (error.message.includes('ERR_ABORTED')) {
+      log(`${label}: navigation aborted (likely a redirect); continuing`);
+    } else {
+      log(`${label}: ${error.message}`);
+    }
+  }
+}
+
+async function applyToken({ account, machine, panelAuth, tokenInfo }) {
+  let user = null;
+  try {
+    user = await vkUser(tokenInfo.accessToken);
+    log(
+      `token ok: user_id=${user?.id ?? tokenInfo.userId ?? '?'} screen_name=${
+        user?.screen_name ?? ''
+      }`
+    );
+  } catch (error) {
+    log(`VK validation skipped (${error.message}); rotating anyway`);
+  }
+
+  const payload = { access_token: tokenInfo.accessToken };
+  if (Number.isFinite(tokenInfo.expiresIn)) payload.expires_in = tokenInfo.expiresIn;
+  if (user?.id) payload.vk_user_id = user.id;
+  if (user?.screen_name) payload.screen_name = user.screen_name;
+
+  if (machine) {
+    await panelRequest(`/api/machines/${machine._id}/rotate`, panelAuth, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    log(`rotated ${account.name} in panel (expires_in=${tokenInfo.expiresIn ?? 'default'})`);
+  } else {
+    await panelRequest('/api/machines', panelAuth, {
+      method: 'POST',
+      body: JSON.stringify({ name: account.name, ...payload })
+    });
+    log(`created ${account.name} in panel (expires_in=${tokenInfo.expiresIn ?? 'default'})`);
   }
 }
 
@@ -588,9 +645,7 @@ async function runAccount(account, { interactive, machine, panelAuth }) {
 
     if (interactive && process.env.SKIP_VK_HOME !== '1' && !sessionDomain) {
       log(`opening ${LOGIN_START_URL}; log in to VK in the browser window`);
-      await page
-        .goto(LOGIN_START_URL, { waitUntil: 'domcontentloaded', timeout: 60000 })
-        .catch((error) => log(`navigation: ${error.message}`));
+      await navigate(page, LOGIN_START_URL, 'vk login');
       const ok = await waitForVkLogin(context, page, LOGIN_TIMEOUT_SECS);
       if (!ok) throw new Error('VK login was not completed in time');
       sessionDomain = await vkSessionDomain(context);
@@ -600,9 +655,7 @@ async function runAccount(account, { interactive, machine, panelAuth }) {
     const url = authorizeUrl(account, sessionDomain);
     log(`authorize url: ${url}`);
     log(`authorize host: ${new URL(url).hostname}`);
-    await page
-      .goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 })
-      .catch((error) => log(`navigation: ${error.message}`));
+    await navigate(page, url, 'authorize');
 
     const timeoutSecs = interactive ? LOGIN_TIMEOUT_SECS : REFRESH_TIMEOUT_SECS;
     let tokenInfo;
@@ -615,38 +668,7 @@ async function runAccount(account, { interactive, machine, panelAuth }) {
       if (!tokenInfo) throw error;
     }
 
-    let user = null;
-    try {
-      user = await vkUser(tokenInfo.accessToken);
-      log(
-        `token ok: user_id=${user?.id ?? tokenInfo.userId ?? '?'} screen_name=${
-          user?.screen_name ?? ''
-        }`
-      );
-    } catch (error) {
-      log(`VK validation skipped (${error.message}); rotating anyway`);
-    }
-
-    const payload = { access_token: tokenInfo.accessToken };
-    if (Number.isFinite(tokenInfo.expiresIn)) payload.expires_in = tokenInfo.expiresIn;
-    if (user?.id) payload.vk_user_id = user.id;
-    if (user?.screen_name) payload.screen_name = user.screen_name;
-
-    if (machine) {
-      await panelRequest(`/api/machines/${machine._id}/rotate`, panelAuth, {
-        method: 'POST',
-        body: JSON.stringify(payload)
-      });
-      log(`rotated ${account.name} in panel (expires_in=${tokenInfo.expiresIn ?? 'default'})`);
-    } else if (interactive) {
-      await panelRequest('/api/machines', panelAuth, {
-        method: 'POST',
-        body: JSON.stringify({ name: account.name, ...payload })
-      });
-      log(`created ${account.name} in panel (expires_in=${tokenInfo.expiresIn ?? 'default'})`);
-    } else {
-      throw new Error('account is not registered in the panel; run login first');
-    }
+    await applyToken({ account, machine, panelAuth, tokenInfo });
   } finally {
     await context.close();
   }
@@ -744,6 +766,22 @@ async function main() {
     return;
   }
 
+  if (command === 'set-token') {
+    const name = process.argv[3];
+    const raw = process.argv.slice(4).join(' ').trim();
+    if (!name || !raw) {
+      throw new Error('usage: node src/main.js set-token <name> <url-or-token>');
+    }
+    const tokenInfo = tokenFromString(raw);
+    if (!tokenInfo) throw new Error('empty token');
+    const account = { name, profile: name };
+    const panelAuth = await panelToken();
+    const machines = await panelRequest('/api/machines', panelAuth);
+    const machine = findMachine(machines, account);
+    await applyToken({ account, machine, panelAuth, tokenInfo });
+    return;
+  }
+
   if (command === 'refresh') {
     const failed = await refreshAll(arg);
     if (failed > 0) process.exitCode = 1;
@@ -780,7 +818,7 @@ async function main() {
   }
 
   console.log(
-    'usage: node src/main.js add <name...> | list | login [name...] | refresh [name] | status | daemon'
+    'usage: node src/main.js add <name...> | list | login [name...] | set-token <name> <url> | refresh [name] | status | daemon'
   );
   process.exitCode = 2;
 }

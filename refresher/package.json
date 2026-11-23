@@ -7,6 +7,7 @@
     "add": "node src/main.js add",
     "list": "node src/main.js list",
     "login": "node src/main.js login",
+    "set-token": "node src/main.js set-token",
     "refresh": "node src/main.js refresh",
     "status": "node src/main.js status",
     "daemon": "node src/main.js daemon"
