@@ -292,6 +292,9 @@ async function isLoginPage(page) {
     '#index_email',
     'input[name="email"]',
     'input[name="identifier"]',
+    'input[name="phone"]',
+    'input[type="tel"]',
+    'input[type="email"]',
     'input[autocomplete="username"]'
   ];
   for (const selector of selectors) {
@@ -306,6 +309,7 @@ async function vkSessionDomain(context) {
   let family = null;
   for (const cookie of cookies) {
     if (!cookie.value || !names.has(cookie.name)) continue;
+    if (cookie.expires > 0 && cookie.expires * 1000 < Date.now()) continue;
     if (/vk\.ru$/.test(cookie.domain)) return 'vk.ru';
     if (/vk\.com$/.test(cookie.domain)) family = 'vk.com';
   }
@@ -528,6 +532,28 @@ async function navigate(page, url, label) {
   }
 }
 
+async function saveStorageState(context, file) {
+  try {
+    await context.storageState({ path: file });
+    log(`saved storage state: ${file}`);
+  } catch (error) {
+    log(`storage state save failed: ${error.message}`);
+  }
+}
+
+async function restoreStorageState(context, file) {
+  if (!fsSync.existsSync(file)) return;
+  try {
+    const state = JSON.parse(await fs.readFile(file, 'utf8'));
+    if (Array.isArray(state.cookies) && state.cookies.length > 0) {
+      await context.addCookies(state.cookies);
+      log(`restored ${state.cookies.length} cookie(s) from ${file}`);
+    }
+  } catch (error) {
+    log(`storage state load failed: ${error.message}`);
+  }
+}
+
 async function applyToken({ account, machine, panelAuth, tokenInfo }) {
   let user = null;
   try {
@@ -561,14 +587,17 @@ async function applyToken({ account, machine, panelAuth, tokenInfo }) {
   }
 }
 
-async function runAccount(account, { interactive, machine, panelAuth }) {
+async function runAccount(account, { interactive, machine, panelAuth, relogin = false }) {
   const dir = profileDir(account);
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
 
+  const canPrompt = interactive || relogin;
   const headless = interactive
     ? process.env.HEADLESS === 'true'
-    : process.env.HEADLESS !== 'false';
-  log(`${interactive ? 'login' : 'refresh'} ${account.name} (headless=${headless})`);
+    : relogin
+      ? false
+      : process.env.HEADLESS !== 'false';
+  log(`${interactive ? 'login' : 'refresh'} ${account.name} (headless=${headless}) profile=${dir}`);
 
   const proxy = PROXY_SERVER
     ? {
@@ -610,6 +639,9 @@ async function runAccount(account, { interactive, machine, panelAuth }) {
       })
   );
 
+  const statePath = path.join(dir, 'storage-state.json');
+  await restoreStorageState(context, statePath);
+
   try {
     const page = context.pages()[0] || (await context.newPage());
     page.on('console', (message) => {
@@ -642,6 +674,33 @@ async function runAccount(account, { interactive, machine, panelAuth }) {
 
     let sessionDomain = await vkSessionDomain(context);
     log(`VK session: ${sessionDomain ?? 'none'}`);
+    if (process.env.DEBUG_COOKIES === '1') {
+      const cookies = await context.cookies();
+      const vkCookies = cookies.filter((cookie) => /(^|\.)vk\.(ru|com)$/.test(cookie.domain));
+      log(
+        `VK cookies: ${
+          vkCookies
+            .map((cookie) => `${cookie.name}@${cookie.domain}(exp=${cookie.expires})`)
+            .join(', ') || 'none'
+        }`
+      );
+    }
+
+    if (!interactive && !sessionDomain) {
+      if (relogin && process.stdin.isTTY) {
+        log(`VK session expired for ${account.name}; opening ${LOGIN_START_URL}`);
+        await navigate(page, LOGIN_START_URL, 'vk login');
+        const ok = await waitForVkLogin(context, page, LOGIN_TIMEOUT_SECS);
+        if (!ok) throw new Error('VK login was not completed in time');
+        sessionDomain = await vkSessionDomain(context);
+        log(`VK session detected (${sessionDomain ?? 'unknown'})`);
+        await saveStorageState(context, statePath);
+      } else {
+        throw new Error(
+          `VK session expired for ${account.name}; run: node src/main.js login ${account.name}`
+        );
+      }
+    }
 
     if (interactive && process.env.SKIP_VK_HOME !== '1' && !sessionDomain) {
       log(`opening ${LOGIN_START_URL}; log in to VK in the browser window`);
@@ -660,15 +719,16 @@ async function runAccount(account, { interactive, machine, panelAuth }) {
     const timeoutSecs = interactive ? LOGIN_TIMEOUT_SECS : REFRESH_TIMEOUT_SECS;
     let tokenInfo;
     try {
-      tokenInfo = await captureToken(page, { interactive, timeoutSecs });
+      tokenInfo = await captureToken(page, { interactive: canPrompt, timeoutSecs });
     } catch (error) {
-      if (!interactive || !process.stdin.isTTY) throw error;
+      if (!canPrompt || !process.stdin.isTTY) throw error;
       log(`auto-capture failed: ${error.message}`);
       tokenInfo = await promptManualToken();
       if (!tokenInfo) throw error;
     }
 
     await applyToken({ account, machine, panelAuth, tokenInfo });
+    await saveStorageState(context, statePath);
   } finally {
     await context.close();
   }
@@ -682,7 +742,8 @@ function findMachine(machines, account) {
   return machines.find((machine) => machine.name === account.name);
 }
 
-function shouldRefresh(machine) {
+function shouldRefresh(machine, force = false) {
+  if (force) return true;
   if (!machine) return true;
   if (!machine.has_token) return true;
   if (!machine.token_expires_at) return false;
@@ -691,33 +752,47 @@ function shouldRefresh(machine) {
   return expires - Date.now() <= REFRESH_BEFORE_SECS * 1000;
 }
 
-async function refreshAll(nameFilter) {
+async function refreshAll(nameFilter, { force = false, relogin = false } = {}) {
   const accounts = (await loadAccounts()).filter(
     (account) => !nameFilter || account.name === nameFilter
   );
   if (accounts.length === 0) throw new Error(`account ${nameFilter} not found in ${ACCOUNTS_FILE}`);
 
+  const headless = process.env.HEADLESS !== 'false';
+  log(
+    `refresh: ${accounts.length} account(s), headless=${headless}, force=${force}, relogin=${relogin}, refresh_before=${REFRESH_BEFORE_SECS}s`
+  );
+
   const panelAuth = await panelToken();
   const machines = await panelRequest('/api/machines', panelAuth);
 
   let failed = 0;
+  let skipped = 0;
   for (const account of accounts) {
     const machine = findMachine(machines, account);
-    if (!machine) {
-      log(`ERROR ${account.name}: not found in panel`);
-      failed += 1;
+    if (!shouldRefresh(machine, force)) {
+      skipped += 1;
+      log(
+        `skip ${account.name}: token valid until ${machine.token_expires_at} ` +
+          `(refresh when < ${REFRESH_BEFORE_SECS}s left; use --force to override)`
+      );
       continue;
     }
-    if (!shouldRefresh(machine)) {
-      log(`skip ${account.name}: token is valid until ${machine.token_expires_at}`);
+    const dir = profileDir(account);
+    if (!fsSync.existsSync(dir)) {
+      skipped += 1;
+      log(`skip ${account.name}: no browser profile (run: node src/main.js login ${account.name})`);
       continue;
     }
     try {
-      await runAccount(account, { interactive: false, machine, panelAuth });
+      await runAccount(account, { interactive: false, machine, panelAuth, relogin });
     } catch (error) {
       log(`ERROR ${account.name}: ${error.message}`);
       failed += 1;
     }
+  }
+  if (skipped === accounts.length) {
+    log('nothing to do: all tokens are fresh (use --force to refresh anyway)');
   }
   return failed;
 }
@@ -746,17 +821,23 @@ async function loginAccounts(names) {
 }
 
 async function main() {
-  const [command, arg] = process.argv.slice(2);
+  const argv = process.argv.slice(2);
+  const command = argv[0];
+  const rest = argv.slice(1);
+  const force = rest.includes('--force') || process.env.REFRESH_FORCE === '1';
+  const relogin = rest.includes('--relogin');
+  const headed = rest.includes('--headed') || rest.includes('--relogin') || process.env.REFRESH_HEADED === '1';
+  if (headed) process.env.HEADLESS = 'false';
+  const positional = rest.filter((item) => !item.startsWith('--'));
 
   if (command === 'login') {
-    const names = process.argv.slice(3);
-    const failed = await loginAccounts(names);
+    const failed = await loginAccounts(positional);
     if (failed > 0) process.exitCode = 1;
     return;
   }
 
   if (command === 'add') {
-    const all = await addAccounts(process.argv.slice(3));
+    const all = await addAccounts(positional);
     log(`accounts list (${ACCOUNTS_LIST}): ${all.join(', ')}`);
     return;
   }
@@ -767,8 +848,8 @@ async function main() {
   }
 
   if (command === 'set-token') {
-    const name = process.argv[3];
-    const raw = process.argv.slice(4).join(' ').trim();
+    const name = positional[0];
+    const raw = positional.slice(1).join(' ').trim();
     if (!name || !raw) {
       throw new Error('usage: node src/main.js set-token <name> <url-or-token>');
     }
@@ -783,7 +864,7 @@ async function main() {
   }
 
   if (command === 'refresh') {
-    const failed = await refreshAll(arg);
+    const failed = await refreshAll(positional[0], { force, relogin });
     if (failed > 0) process.exitCode = 1;
     return;
   }
@@ -818,7 +899,7 @@ async function main() {
   }
 
   console.log(
-    'usage: node src/main.js add <name...> | list | login [name...] | set-token <name> <url> | refresh [name] | status | daemon'
+    'usage: node src/main.js add <name...> | list | login [name...] | set-token <name> <url> | refresh [name] [--force] [--headed] [--relogin] | status | daemon'
   );
   process.exitCode = 2;
 }
