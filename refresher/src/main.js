@@ -39,7 +39,7 @@ const ACCOUNTS_LIST =
 const PROFILES_DIR = process.env.PROFILES_DIR || path.resolve('profiles');
 const VK_API_BASE = process.env.VK_API_BASE || 'https://api.vk.com/method';
 const VK_API_VERSION = process.env.VK_API_VERSION || '5.199';
-const DEFAULT_SCOPE = process.env.VK_SCOPE || 'wall,photos,video,offline';
+const DEFAULT_SCOPE = process.env.VK_SCOPE || 'wall,photos,video,groups,offline';
 const DEFAULT_CLIENT_ID = process.env.VK_CLIENT_ID || '';
 const DEFAULT_AUTHORIZE_URL = process.env.VK_AUTHORIZE_URL || '';
 
@@ -48,6 +48,18 @@ const REFRESH_BEFORE_SECS = Number(process.env.REFRESH_BEFORE_SECS || 21600);
 const INITIAL_DELAY_SECS = Number(process.env.INITIAL_DELAY_SECS || 30);
 const REFRESH_TIMEOUT_SECS = Number(process.env.REFRESH_TIMEOUT_SECS || 180);
 const LOGIN_TIMEOUT_SECS = Number(process.env.LOGIN_TIMEOUT_SECS || 900);
+const ACCOUNT_MIN_DELAY_SECS = Math.max(
+  0,
+  Number.isFinite(Number(process.env.ACCOUNT_MIN_DELAY_SECS))
+    ? Number(process.env.ACCOUNT_MIN_DELAY_SECS)
+    : 30
+);
+const ACCOUNT_MAX_DELAY_SECS = Math.max(
+  ACCOUNT_MIN_DELAY_SECS,
+  Number.isFinite(Number(process.env.ACCOUNT_MAX_DELAY_SECS))
+    ? Number(process.env.ACCOUNT_MAX_DELAY_SECS)
+    : 90
+);
 const LOGIN_START_URL = process.env.LOGIN_START_URL || 'https://vk.com/';
 const USER_AGENT = process.env.USER_AGENT || '';
 const IGNORE_HTTPS_ERRORS = ['1', 'true', 'yes'].includes(
@@ -79,6 +91,16 @@ function isVkHost(url) {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function pauseBetweenAccounts() {
+  const min = ACCOUNT_MIN_DELAY_SECS;
+  const max = ACCOUNT_MAX_DELAY_SECS;
+  const span = Math.max(0, max - min);
+  const seconds = min + Math.floor(Math.random() * (span + 1));
+  if (seconds <= 0) return;
+  log(`waiting ${seconds}s before the next account`);
+  await sleep(seconds * 1000);
 }
 
 async function readJsonAccounts() {
@@ -154,6 +176,27 @@ function profileDir(account) {
   return path.resolve(PROFILES_DIR, name);
 }
 
+function ensureAuthorizeScopes(rawUrl, extraScope) {
+  try {
+    const parsed = new URL(rawUrl);
+    const scopes = new Set();
+    const add = (value) => {
+      for (const item of String(value || '').split(',')) {
+        const scope = item.trim();
+        if (scope) scopes.add(scope);
+      }
+    };
+    add(parsed.searchParams.get('scope'));
+    add(extraScope);
+    // Auto-join for communities needs this scope even if a custom URL omitted it.
+    scopes.add('groups');
+    parsed.searchParams.set('scope', [...scopes].join(','));
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
 function authorizeUrl(account, sessionDomain) {
   let url;
   if (account.authorize_url) {
@@ -178,6 +221,8 @@ function authorizeUrl(account, sessionDomain) {
     });
     url = `https://oauth.vk.com/authorize?${params.toString()}`;
   }
+
+  url = ensureAuthorizeScopes(url, account.scope);
 
   const mode = process.env.VK_AUTH_DOMAIN || 'auto';
   const useRu = mode === 'vk.ru' || (mode === 'auto' && sessionDomain === 'vk.ru');
@@ -760,7 +805,8 @@ async function refreshAll(nameFilter, { force = false, relogin = false } = {}) {
 
   const headless = process.env.HEADLESS !== 'false';
   log(
-    `refresh: ${accounts.length} account(s), headless=${headless}, force=${force}, relogin=${relogin}, refresh_before=${REFRESH_BEFORE_SECS}s`
+    `refresh: ${accounts.length} account(s), headless=${headless}, force=${force}, relogin=${relogin}, ` +
+      `refresh_before=${REFRESH_BEFORE_SECS}s, account_delay=${ACCOUNT_MIN_DELAY_SECS}-${ACCOUNT_MAX_DELAY_SECS}s`
   );
 
   const panelAuth = await panelToken();
@@ -768,6 +814,7 @@ async function refreshAll(nameFilter, { force = false, relogin = false } = {}) {
 
   let failed = 0;
   let skipped = 0;
+  let launched = 0;
   for (const account of accounts) {
     const machine = findMachine(machines, account);
     if (!shouldRefresh(machine, force)) {
@@ -784,6 +831,8 @@ async function refreshAll(nameFilter, { force = false, relogin = false } = {}) {
       log(`skip ${account.name}: no browser profile (run: node src/main.js login ${account.name})`);
       continue;
     }
+    if (launched > 0) await pauseBetweenAccounts();
+    launched += 1;
     try {
       await runAccount(account, { interactive: false, machine, panelAuth, relogin });
     } catch (error) {
@@ -808,8 +857,11 @@ async function loginAccounts(names) {
   const panelAuth = await panelToken();
   const machines = await panelRequest('/api/machines', panelAuth);
   let failed = 0;
+  let launched = 0;
   for (const account of targets) {
     const machine = findMachine(machines, account);
+    if (launched > 0) await pauseBetweenAccounts();
+    launched += 1;
     try {
       await runAccount(account, { interactive: true, machine, panelAuth });
     } catch (error) {

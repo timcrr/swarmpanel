@@ -27,6 +27,8 @@ pub struct Config {
     pub max_upload_mb: usize,
     pub default_token_ttl_secs: i64,
     pub daily_post_limit: i64,
+    pub join_post_min_delay_secs: u64,
+    pub join_post_max_delay_secs: u64,
 }
 
 impl Config {
@@ -122,6 +124,14 @@ impl Config {
                 .and_then(|v| v.parse::<i64>().ok())
                 .unwrap_or(20)
                 .max(0),
+            join_post_min_delay_secs: env::var("JOIN_POST_MIN_DELAY_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(10),
+            join_post_max_delay_secs: env::var("JOIN_POST_MAX_DELAY_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(15),
         }
     }
 }

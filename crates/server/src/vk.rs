@@ -529,6 +529,91 @@ async fn wall_post(
     }))
 }
 
+async fn ensure_group_membership(
+    client: &Client,
+    cfg: &Config,
+    token: &str,
+    target: &Target,
+) -> Result<bool, String> {
+    let group_id = target.owner_id.abs().to_string();
+    let user_id = vk_call(client, cfg, token, "users.get", HashMap::new())
+        .await
+        .ok()
+        .and_then(|response| response.get(0).cloned())
+        .and_then(|user| user.get("id").and_then(|value| value.as_i64()));
+
+    let mut check = HashMap::new();
+    check.insert("group_id".to_string(), group_id.clone());
+    if let Some(user_id) = user_id {
+        check.insert("user_id".to_string(), user_id.to_string());
+    }
+
+    if let Ok(response) = vk_call(client, cfg, token, "groups.isMember", check.clone()).await {
+        if response
+            .get("member")
+            .and_then(|value| value.as_i64())
+            .unwrap_or(0)
+            == 1
+        {
+            return Ok(false);
+        }
+    }
+
+    let mut join = HashMap::new();
+    join.insert("group_id".to_string(), group_id.clone());
+    match vk_call(client, cfg, token, "groups.join", join).await {
+        Ok(_) => {
+            tracing::info!(group_id = %group_id, "joined VK community before posting");
+            if let Ok(response) = vk_call(client, cfg, token, "groups.isMember", check).await {
+                if response
+                    .get("member")
+                    .and_then(|value| value.as_i64())
+                    .unwrap_or(0)
+                    != 1
+                {
+                    tracing::warn!(
+                        group_id = %group_id,
+                        "VK community membership not confirmed (request pending or restricted)"
+                    );
+                }
+            }
+            Ok(true)
+        }
+        Err(error) => {
+            let mut check_again = HashMap::new();
+            check_again.insert("group_id".to_string(), group_id.clone());
+            if let Some(user_id) = user_id {
+                check_again.insert("user_id".to_string(), user_id.to_string());
+            }
+            if let Ok(response) = vk_call(client, cfg, token, "groups.isMember", check_again).await
+            {
+                if response
+                    .get("member")
+                    .and_then(|value| value.as_i64())
+                    .unwrap_or(0)
+                    == 1
+                {
+                    return Ok(false);
+                }
+            }
+            Err(format!(
+                "could not join VK community {group_id} (token needs 'groups' scope): {error}"
+            ))
+        }
+    }
+}
+
+fn join_post_delay_secs(cfg: &Config) -> u64 {
+    let min = cfg.join_post_min_delay_secs;
+    let max = cfg.join_post_max_delay_secs.max(min);
+    let span = max - min + 1;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.subsec_nanos() as u64)
+        .unwrap_or(0);
+    min + (nanos % span)
+}
+
 pub async fn execute(
     state: &AppState,
     client: &Client,
@@ -542,6 +627,17 @@ pub async fn execute(
         is_group = target.is_group,
         "resolved VK target"
     );
+
+    if target.is_group {
+        let joined = ensure_group_membership(client, cfg, token, &target).await?;
+        if joined {
+            let seconds = join_post_delay_secs(cfg);
+            if seconds > 0 {
+                tracing::info!(seconds, "waiting before posting after joining VK community");
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
+            }
+        }
+    }
 
     match &claim.content {
         ContentPayload::Text {

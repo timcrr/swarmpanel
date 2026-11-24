@@ -4,7 +4,7 @@
       "name": "goboblin",
       "profile": "goboblin",
       "machine_id": "",
-      "authorize_url": "https://oauth.vk.com/authorize?client_id=123123&display=page&redirect_uri=https%3A%2F%2Foauth.vk.com%2Fblank.html&scope=wall%2Cphotos%2Cvideo%2Coffline&response_type=token&v=5.199&revoke=1"
+      "authorize_url": "https://oauth.vk.com/authorize?client_id=123123&display=page&redirect_uri=https%3A%2F%2Foauth.vk.com%2Fblank.html&scope=wall%2Cphotos%2Cvideo%2Cgroups%2Coffline&response_type=token&v=5.199&revoke=1"
     }
   ]
 }
