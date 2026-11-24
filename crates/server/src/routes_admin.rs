@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use swarm_shared::{ImportUrlsRequest, LoginRequest, LoginResponse};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 
 use crate::auth;
@@ -73,6 +73,26 @@ fn parse_id(raw: &str) -> Result<ObjectId, ApiError> {
 
 fn token_expiry(state: &SharedState, expires_in: Option<i64>) -> Option<mongodb::bson::DateTime> {
     crate::tokens::expiry_from_secs(expires_in.unwrap_or(state.cfg.default_token_ttl_secs))
+}
+
+async fn ensure_content_idle(
+    state: &SharedState,
+    id: ObjectId,
+    status: &str,
+) -> Result<(), ApiError> {
+    if status == "reserved" {
+        return Err(conflict("контент сейчас выдан аккаунту"));
+    }
+    let in_progress = state
+        .assignments
+        .find_one(doc! { "content_id": id, "status": "in_progress" })
+        .await
+        .map_err(internal)?
+        .is_some();
+    if in_progress {
+        return Err(conflict("контент сейчас используется аккаунтом"));
+    }
+    Ok(())
 }
 
 pub async fn login(
@@ -372,19 +392,36 @@ fn normalize_media(filename: Option<&str>, provided: Option<&str>) -> (&'static 
     (ext, mime)
 }
 
-fn media_kind(mime: Option<&str>) -> &'static str {
-    match mime {
-        Some(mime) if mime.starts_with("video/") => "text+video",
-        Some(_) => "text+image",
-        None => "text",
+fn media_kind(has_text: bool, mime: Option<&str>) -> &'static str {
+    match (mime, has_text) {
+        (Some(mime), true) if mime.starts_with("video/") => "text+video",
+        (Some(_), true) => "text+image",
+        (Some(mime), false) if mime.starts_with("video/") => "video",
+        (Some(_), false) => "image",
+        (None, _) => "text",
     }
+}
+
+async fn hash_file(state: &SharedState, relative: &str) -> Result<String, ApiError> {
+    let path = std::path::Path::new(&state.cfg.upload_dir).join(relative);
+    let mut file = tokio::fs::File::open(&path).await.map_err(internal)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).await.map_err(internal)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 async fn save_upload_field(
     state: &SharedState,
     id: ObjectId,
     mut field: axum::extract::multipart::Field<'_>,
-) -> Result<(String, String, Option<String>), ApiError> {
+) -> Result<(String, String, Option<String>, String), ApiError> {
     let filename = field.file_name().map(|value| value.to_string());
     let provided = field.content_type().map(|value| value.to_string());
     let (ext, mime) = normalize_media(filename.as_deref(), provided.as_deref());
@@ -394,9 +431,11 @@ async fn save_upload_field(
         .map_err(internal)?;
     let path = std::path::Path::new(&state.cfg.upload_dir).join(&disk_name);
     let mut file = tokio::fs::File::create(&path).await.map_err(internal)?;
+    let mut hasher = Sha256::new();
     let mut total: u64 = 0;
     while let Some(chunk) = field.chunk().await.map_err(internal)? {
         total += chunk.len() as u64;
+        hasher.update(&chunk);
         file.write_all(&chunk).await.map_err(internal)?;
     }
     file.flush().await.map_err(internal)?;
@@ -405,14 +444,12 @@ async fn save_upload_field(
         let _ = tokio::fs::remove_file(&path).await;
         return Err(bad("файл пуст"));
     }
-    Ok((disk_name, mime, filename))
-}
-
-async fn cleanup_stored(state: &SharedState, stored: &Option<(String, String, Option<String>)>) {
-    if let Some((path, _, _)) = stored {
-        let _ =
-            tokio::fs::remove_file(std::path::Path::new(&state.cfg.upload_dir).join(path)).await;
-    }
+    Ok((
+        disk_name,
+        mime,
+        filename,
+        format!("{:x}", hasher.finalize()),
+    ))
 }
 
 pub async fn create_content(
@@ -421,7 +458,7 @@ pub async fn create_content(
 ) -> Result<Json<Value>, ApiError> {
     let id = ObjectId::new();
     let mut text: Option<String> = None;
-    let mut stored: Option<(String, String, Option<String>)> = None;
+    let mut stored: Option<(String, String, Option<String>, String)> = None;
 
     while let Some(field) = multipart.next_field().await.map_err(internal)? {
         let field_name = field.name().unwrap_or("").to_string();
@@ -432,7 +469,7 @@ pub async fn create_content(
             }
             "image" | "file" | "video" => {
                 let new = save_upload_field(&state, id, field).await?;
-                if let Some((old, _, _)) = stored.replace(new.clone()) {
+                if let Some((old, _, _, _)) = stored.replace(new.clone()) {
                     if old != new.0 {
                         let _ = tokio::fs::remove_file(
                             std::path::Path::new(&state.cfg.upload_dir).join(old),
@@ -446,21 +483,27 @@ pub async fn create_content(
     }
 
     let text = text.unwrap_or_default().trim().to_string();
-    if text.is_empty() {
-        cleanup_stored(&state, &stored).await;
-        return Err(bad("текст обязателен"));
+    if text.is_empty() && stored.is_none() {
+        return Err(bad("нужен текст или файл"));
     }
+    let has_text = !text.is_empty();
 
-    let (storage_path, mime, filename) = match stored {
-        Some((disk_name, mime, filename)) => (Some(disk_name), Some(mime), filename),
-        None => (None, None, None),
+    let (storage_path, mime, filename, media_hash) = match stored {
+        Some((disk_name, mime, filename, media_hash)) => {
+            (Some(disk_name), Some(mime), filename, Some(media_hash))
+        }
+        None => (None, None, None, None),
     };
-    let kind = media_kind(mime.as_deref()).to_string();
-    let hash = format!("{:x}", Sha256::digest(text.as_bytes()));
+    let kind = media_kind(has_text, mime.as_deref()).to_string();
+    let hash = if has_text {
+        format!("{:x}", Sha256::digest(text.as_bytes()))
+    } else {
+        media_hash.expect("media-only content has a file hash")
+    };
     let content = Content {
         id,
         kind,
-        text: Some(text),
+        text: if has_text { Some(text) } else { None },
         filename,
         mime,
         storage_path,
@@ -479,7 +522,7 @@ pub async fn create_content(
                 .await;
         }
         if error.to_string().contains("11000") {
-            return Err(conflict("такой текст уже существует"));
+            return Err(conflict("такой контент уже существует"));
         }
         return Err(internal(error));
     }
@@ -500,12 +543,10 @@ pub async fn update_content(
     else {
         return Err(not_found("контент не найден"));
     };
-    if content.status == "reserved" {
-        return Err(conflict("контент сейчас выдан аккаунту"));
-    }
+    ensure_content_idle(&state, id, &content.status).await?;
 
     let mut text: Option<String> = None;
-    let mut stored: Option<(String, String, Option<String>)> = None;
+    let mut stored: Option<(String, String, Option<String>, String)> = None;
 
     while let Some(field) = multipart.next_field().await.map_err(internal)? {
         let field_name = field.name().unwrap_or("").to_string();
@@ -516,7 +557,7 @@ pub async fn update_content(
             }
             "image" | "file" | "video" => {
                 let new = save_upload_field(&state, id, field).await?;
-                if let Some((old, _, _)) = stored.replace(new.clone()) {
+                if let Some((old, _, _, _)) = stored.replace(new.clone()) {
                     if old != new.0 {
                         let _ = tokio::fs::remove_file(
                             std::path::Path::new(&state.cfg.upload_dir).join(old),
@@ -530,25 +571,37 @@ pub async fn update_content(
     }
 
     let text = text.unwrap_or_default().trim().to_string();
-    if text.is_empty() {
-        cleanup_stored(&state, &stored).await;
-        return Err(bad("текст обязателен"));
+    let has_text = !text.is_empty();
+    if !has_text && stored.is_none() && content.storage_path.is_none() {
+        return Err(bad("нужен текст или файл"));
     }
+
+    let hash = if has_text {
+        format!("{:x}", Sha256::digest(text.as_bytes()))
+    } else if let Some((_, _, _, media_hash)) = &stored {
+        media_hash.clone()
+    } else if let Some(path) = &content.storage_path {
+        hash_file(&state, path).await?
+    } else {
+        return Err(bad("нужен текст или файл"));
+    };
 
     let mut set = doc! {
         "text": &text,
-        "hash": format!("{:x}", Sha256::digest(text.as_bytes())),
+        "hash": hash,
     };
 
     let mut new_file: Option<String> = None;
-    if let Some((disk, mime, filename)) = &stored {
+    let effective_mime = stored
+        .as_ref()
+        .map(|(_, mime, _, _)| mime.as_str())
+        .or(content.mime.as_deref());
+    set.insert("kind", media_kind(has_text, effective_mime));
+    if let Some((disk, mime, filename, _)) = &stored {
         set.insert("storage_path", disk.as_str());
         set.insert("mime", mime.as_str());
         set.insert("filename", filename.clone().unwrap_or_default());
-        set.insert("kind", media_kind(Some(mime.as_str())));
         new_file = Some(disk.clone());
-    } else {
-        set.insert("kind", media_kind(content.mime.as_deref()));
     }
 
     if let Err(error) = state
@@ -561,7 +614,7 @@ pub async fn update_content(
                 .await;
         }
         if error.to_string().contains("11000") {
-            return Err(conflict("такой текст уже существует"));
+            return Err(conflict("такой контент уже существует"));
         }
         return Err(internal(error));
     }
@@ -632,9 +685,7 @@ pub async fn delete_content(
     else {
         return Err(not_found("контент не найден"));
     };
-    if content.status == "reserved" {
-        return Err(conflict("контент сейчас выдан аккаунту"));
-    }
+    ensure_content_idle(&state, id, &content.status).await?;
     if let Some(storage_path) = content.storage_path {
         let _ =
             tokio::fs::remove_file(std::path::Path::new(&state.cfg.upload_dir).join(storage_path))
@@ -827,6 +878,8 @@ fn machine_view(machine: &Machine) -> Value {
     if let Some(object) = value.as_object_mut() {
         object.remove("access_token");
         object.remove("token_expires_at");
+        object.remove("daily_day");
+        object.remove("daily_completed");
         object.insert("has_token".into(), Value::Bool(has_token));
         object.insert("token_expired".into(), Value::Bool(has_token && expired));
         object.insert(
@@ -847,7 +900,25 @@ pub async fn list_machines(State(state): State<SharedState>) -> Result<Json<Vec<
         .try_collect()
         .await
         .map_err(internal)?;
-    Ok(Json(machines.iter().map(machine_view).collect()))
+
+    let today = crate::tokens::day_key_gmt3();
+    let views = machines
+        .iter()
+        .map(|machine| {
+            let mut value = machine_view(machine);
+            if let Some(object) = value.as_object_mut() {
+                let completed_today = if machine.daily_day.as_deref() == Some(today.as_str()) {
+                    machine.daily_completed
+                } else {
+                    0
+                };
+                object.insert("daily_limit".into(), json!(state.cfg.daily_post_limit));
+                object.insert("completed_today".into(), json!(completed_today));
+            }
+            value
+        })
+        .collect();
+    Ok(Json(views))
 }
 
 pub async fn create_machine(
@@ -875,6 +946,8 @@ pub async fn create_machine(
         vk_user_id: body.vk_user_id,
         screen_name: body.screen_name.filter(|value| !value.trim().is_empty()),
         last_seen_at: None,
+        daily_day: None,
+        daily_completed: 0,
         current_assignment_id: None,
         completed: 0,
         failed: 0,
@@ -1040,6 +1113,42 @@ pub async fn release_assignment(
     claim::release(&state, assignment.machine_id, id)
         .await
         .map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn clear_assignments(State(state): State<SharedState>) -> Result<Json<Value>, ApiError> {
+    let result = state
+        .assignments
+        .delete_many(doc! {
+            "status": { "$in": ["completed", "failed", "expired", "cancelled"] }
+        })
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({ "deleted": result.deleted_count })))
+}
+
+pub async fn delete_assignment(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let id = parse_id(&id)?;
+    let result = state
+        .assignments
+        .delete_one(doc! { "_id": id, "status": { "$ne": "in_progress" } })
+        .await
+        .map_err(internal)?;
+    if result.deleted_count == 0 {
+        let exists = state
+            .assignments
+            .find_one(doc! { "_id": id })
+            .await
+            .map_err(internal)?
+            .is_some();
+        if exists {
+            return Err(conflict("задание ещё выполняется"));
+        }
+        return Err(not_found("задание не найдено"));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -107,6 +107,8 @@ export interface MachineItem {
   has_token?: boolean;
   token_expired?: boolean;
   token_expires_at?: string | null;
+  daily_limit?: number;
+  completed_today?: number;
   created_at: string;
 }
 
@@ -120,6 +122,8 @@ export interface AssignmentItem {
   created_at: string;
   finished_at?: string | null;
   error?: string | null;
+  post_url?: string | null;
+  result?: unknown;
 }
 
 export interface Stats {
@@ -220,6 +224,10 @@ export const api = {
     }),
 
   assignments: () => request<AssignmentItem[]>('/api/assignments'),
+  clearAssignments: () =>
+    request<{ deleted: number }>('/api/assignments', { method: 'DELETE' }),
+  deleteAssignment: (id: string) =>
+    request<null>(`/api/assignments/${id}`, { method: 'DELETE' }),
   releaseAssignment: (id: string) =>
     request<null>(`/api/assignments/${id}/release`, { method: 'POST' })
 };

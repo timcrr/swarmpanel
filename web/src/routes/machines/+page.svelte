@@ -151,6 +151,13 @@
                       до {formatDate(machine.token_expires_at)}
                     </div>
                   {/if}
+                  {#if machine.daily_limit !== undefined}
+                    <div class="muted" style="font-size:12px">
+                      сегодня {machine.completed_today ?? 0}/{machine.daily_limit === 0
+                        ? '∞'
+                        : machine.daily_limit}
+                    </div>
+                  {/if}
                 </td>
                 <td><span class="badge {machine.status}">{statusLabel(machine.status)}</span></td>
                 <td class="muted">{formatDate(machine.last_seen_at, 'никогда')}</td>

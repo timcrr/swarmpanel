@@ -1,6 +1,26 @@
+use chrono::{FixedOffset, TimeZone, Utc};
 use mongodb::bson::{doc, DateTime};
 
 use crate::state::AppState;
+
+/// Current calendar day in GMT+3, e.g. `2026-11-24`.
+pub fn day_key_gmt3() -> String {
+    let tz = FixedOffset::east_opt(3 * 3600).expect("valid GMT+3 offset");
+    Utc::now().with_timezone(&tz).format("%Y-%m-%d").to_string()
+}
+
+/// Start of the current calendar day in GMT+3, as an RFC3339 UTC string.
+/// Assignment `finished_at` values use the same format, so string `$gte`
+/// comparisons work.
+pub fn day_start_gmt3() -> String {
+    let tz = FixedOffset::east_opt(3 * 3600).expect("valid GMT+3 offset");
+    let local = Utc::now().with_timezone(&tz);
+    let start = tz
+        .from_local_datetime(&local.date_naive().and_hms_opt(0, 0, 0).expect("valid time"))
+        .single()
+        .expect("valid local midnight");
+    start.with_timezone(&Utc).to_rfc3339()
+}
 
 /// Turns VK's `expires_in` (seconds) into an absolute expiry. `0` (offline /
 /// non-expiring token) or a negative value means "no TTL".
@@ -64,5 +84,13 @@ mod tests {
         let expires = expiry_from_secs(3600).expect("expiry");
         let delta = expires.timestamp_millis() - DateTime::now().timestamp_millis();
         assert!((3_500_000..=3_700_000).contains(&delta), "delta {delta}");
+    }
+
+    #[test]
+    fn day_start_is_within_the_last_24_hours() {
+        let start = chrono::DateTime::parse_from_rfc3339(&day_start_gmt3()).expect("valid date");
+        let delta = chrono::Utc::now().signed_duration_since(start.with_timezone(&chrono::Utc));
+        assert!(delta.num_seconds() >= 0);
+        assert!(delta.num_seconds() < 24 * 3600);
     }
 }

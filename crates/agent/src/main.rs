@@ -327,7 +327,7 @@ async fn wall_post(
 ) -> Result<Value, String> {
     let mut params = HashMap::new();
     params.insert("owner_id".to_string(), target.owner_id.to_string());
-    if let Some(message) = message {
+    if let Some(message) = message.filter(|value| !value.trim().is_empty()) {
         params.insert("message".to_string(), message.to_string());
     }
     if let Some(attachments) = attachments {

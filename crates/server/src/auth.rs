@@ -108,6 +108,8 @@ pub async fn admin_auth(
 pub struct MachineAuth {
     pub machine_id: ObjectId,
     pub machine_name: String,
+    pub daily_day: Option<String>,
+    pub daily_completed: i64,
 }
 
 pub async fn agent_auth(
@@ -140,6 +142,8 @@ pub async fn agent_auth(
     req.extensions_mut().insert(MachineAuth {
         machine_id: machine.id,
         machine_name: machine.name,
+        daily_day: machine.daily_day,
+        daily_completed: machine.daily_completed,
     });
     Ok(next.run(req).await)
 }

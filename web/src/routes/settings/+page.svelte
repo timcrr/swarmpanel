@@ -50,12 +50,13 @@
 {#if notice}<div class="card" style="margin-bottom:14px">{notice}</div>{/if}
 
 <div class="card" style="max-width:540px">
-  <h2>Сброс использованных</h2>
+  <h2>Сброс использованных ссылок</h2>
   <p class="muted" style="font-size:13px;margin-top:0">
-    Ссылки и контент со статусом <span class="badge used">использован</span> автоматически
+    Ссылки со статусом <span class="badge used">использован</span> автоматически
     возвращаются в <span class="badge available">доступен</span> через этот интервал.
     Укажите 0, чтобы отключить. Зарезервированные элементы обрабатываются lease-reaper,
-    а не этой настройкой.
+    а не этой настройкой. Контент общий для всех аккаунтов и не расходуется; статус
+    «использован» у контента — ручное исключение из пула.
   </p>
 
   <form on:submit|preventDefault={save}>

@@ -68,7 +68,11 @@ fn router(state: SharedState) -> Router {
             post(routes_admin::rotate_machine_token),
         )
         .route("/machines/{id}/toggle", post(routes_admin::toggle_machine))
-        .route("/assignments", get(routes_admin::list_assignments))
+        .route(
+            "/assignments",
+            get(routes_admin::list_assignments).delete(routes_admin::clear_assignments),
+        )
+        .route("/assignments/{id}", delete(routes_admin::delete_assignment))
         .route(
             "/assignments/{id}/release",
             post(routes_admin::release_assignment),
@@ -148,6 +152,7 @@ async fn main() -> anyhow::Result<()> {
     let state = Arc::new(AppState::new(cfg.clone(), db));
     init_indexes(&state).await?;
     settings::load_or_init(&state).await?;
+    claim::init_daily_counters(&state).await?;
     tokio::fs::create_dir_all(&cfg.upload_dir).await?;
     claim::spawn_reaper(state.clone());
     worker::spawn(state.clone());

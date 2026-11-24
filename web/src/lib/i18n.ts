@@ -20,6 +20,8 @@ export function statusLabel(status: string): string {
 export function contentKindLabel(kind: string): string {
   if (kind === 'text+image') return 'текст + фото';
   if (kind === 'text+video') return 'текст + видео';
+  if (kind === 'image') return 'фото';
+  if (kind === 'video') return 'видео';
   return 'текст';
 }
 

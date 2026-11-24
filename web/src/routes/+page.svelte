@@ -47,6 +47,65 @@
     }
   }
 
+  async function removeAssignment(id: string) {
+    if (!confirm('Удалить это задание из истории? Пост в VK останется.')) return;
+    try {
+      await api.deleteAssignment(id);
+      await load();
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function clearHistory() {
+    if (!confirm('Удалить всю историю завершённых заданий? Посты в VK останутся.')) return;
+    try {
+      const result = await api.clearAssignments();
+      await load();
+      if (result.deleted === 0) alert('Нечего очищать.');
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  function postUrl(assignment: AssignmentItem): string | null {
+    if (assignment.post_url) return assignment.post_url;
+    const result = assignment.result;
+    if (result && typeof result === 'object' && 'url' in result) {
+      const value = (result as { url?: unknown }).url;
+      if (typeof value === 'string' && value) return value;
+    }
+    return null;
+  }
+
+  function csvCell(value: string): string {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+
+  function exportCsv() {
+    const rows = [
+      ['created_at', 'finished_at', 'machine', 'link', 'content', 'post_url']
+    ];
+    for (const assignment of assignments) {
+      rows.push([
+        assignment.created_at,
+        assignment.finished_at ?? '',
+        assignment.machine_name,
+        assignment.link_url,
+        assignment.content_preview,
+        postUrl(assignment) ?? ''
+      ]);
+    }
+    const csv = rows.map((row) => row.map(csvCell).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `swarmpanel-posts-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
   onMount(() => {
     load();
     timer = setInterval(load, 3000);
@@ -73,6 +132,8 @@
       {workerBusy ? '…' : workerRunning ? 'Остановить' : 'Запустить'}
     </button>
     <button class="btn secondary" on:click={load}>Обновить</button>
+    <button class="btn secondary" on:click={exportCsv}>Экспорт CSV</button>
+    <button class="btn danger" on:click={clearHistory}>Очистить историю</button>
     <a class="btn secondary" href="/runs">Логи</a>
   </div>
 </div>
@@ -91,7 +152,7 @@
     <div class="label">Свободный контент</div>
     <div class="value">{stats?.contents.available ?? '—'}</div>
     <div class="hint">
-      {stats ? `${stats.contents.reserved} зарезервировано · ${stats.contents.used} использовано` : ''}
+      {stats ? `${stats.contents.reserved} зарезервировано · ${stats.contents.used} исключено` : ''}
     </div>
   </div>
   <div class="card stat">
@@ -128,6 +189,7 @@
             <th>Ссылка</th>
             <th>Контент</th>
             <th>Статус</th>
+            <th>Пост</th>
             <th>Создано</th>
             <th>Завершено</th>
             <th>Действия</th>
@@ -135,6 +197,7 @@
         </thead>
         <tbody>
           {#each assignments as a}
+            {@const post = postUrl(a)}
             <tr>
               <td>{a.machine_name}</td>
               <td class="truncate mono" title={a.link_url}>{a.link_url}</td>
@@ -143,11 +206,22 @@
                 <div class="truncate muted" title={a.content_preview}>{a.content_preview}</div>
               </td>
               <td><span class="badge {a.status}">{statusLabel(a.status)}</span></td>
+              <td>
+                {#if post}
+                  <a class="mono" href={post} target="_blank" rel="noreferrer">Открыть</a>
+                {:else}
+                  <span class="muted">—</span>
+                {/if}
+              </td>
               <td class="muted">{formatDate(a.created_at)}</td>
               <td class="muted">{formatDate(a.finished_at)}</td>
               <td>
                 {#if a.status === 'in_progress'}
                   <button class="btn danger small" on:click={() => release(a._id)}>Освободить</button>
+                {:else}
+                  <button class="btn danger small" on:click={() => removeAssignment(a._id)}>
+                    Удалить
+                  </button>
                 {/if}
               </td>
             </tr>

@@ -26,6 +26,7 @@ pub struct Config {
     pub worker_max_concurrent: usize,
     pub max_upload_mb: usize,
     pub default_token_ttl_secs: i64,
+    pub daily_post_limit: i64,
 }
 
 impl Config {
@@ -115,6 +116,11 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse::<i64>().ok())
                 .unwrap_or(86_400)
+                .max(0),
+            daily_post_limit: env::var("DAILY_POST_LIMIT")
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(20)
                 .max(0),
         }
     }

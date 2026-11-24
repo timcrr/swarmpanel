@@ -61,6 +61,8 @@ pub struct Settings {
     pub reset_after_secs: i64,
     #[serde(default)]
     pub worker_running: Option<bool>,
+    #[serde(default)]
+    pub content_shared_migrated: Option<bool>,
     pub updated_at: String,
 }
 
@@ -83,6 +85,13 @@ pub struct Machine {
     pub screen_name: Option<String>,
     #[serde(default)]
     pub last_seen_at: Option<String>,
+    /// Day in GMT+3 (`YYYY-MM-DD`) and successful posts on that day. Kept
+    /// separately from assignment history so clearing history cannot reset the
+    /// daily limit.
+    #[serde(default)]
+    pub daily_day: Option<String>,
+    #[serde(default)]
+    pub daily_completed: i64,
     #[serde(default)]
     pub current_assignment_id: Option<ObjectId>,
     #[serde(default)]
@@ -107,6 +116,9 @@ pub struct Assignment {
     pub lease_expires_at: i64,
     #[serde(default)]
     pub result: Option<serde_json::Value>,
+    /// Public URL of the published post (VK wall link), when known.
+    #[serde(default)]
+    pub post_url: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
     pub created_at: String,

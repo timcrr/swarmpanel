@@ -17,6 +17,7 @@ pub async fn load_or_init(state: &SharedState) -> anyhow::Result<()> {
                 id: SETTINGS_ID.to_string(),
                 reset_after_secs: state.cfg.reset_after_secs_default,
                 worker_running: Some(state.cfg.worker_autostart),
+                content_shared_migrated: Some(true),
                 updated_at: chrono::Utc::now().to_rfc3339(),
             };
             state.settings.insert_one(&settings).await?;
@@ -27,6 +28,34 @@ pub async fn load_or_init(state: &SharedState) -> anyhow::Result<()> {
     state
         .reset_after_secs
         .store(settings.reset_after_secs, Ordering::Relaxed);
+
+    if settings.content_shared_migrated != Some(true) {
+        // Content is now shared between accounts and is never reserved or
+        // consumed by the claim engine. Free rows left reserved/used by the old
+        // exclusive behaviour once.
+        state
+            .contents
+            .update_many(
+                doc! { "status": { "$in": ["used", "reserved"] } },
+                doc! {
+                    "$set": { "status": "available" },
+                    "$unset": {
+                        "reserved_by": "",
+                        "reserved_at": "",
+                        "assignment_id": "",
+                        "used_at": ""
+                    }
+                },
+            )
+            .await?;
+        state
+            .settings
+            .update_one(
+                doc! { "_id": SETTINGS_ID },
+                doc! { "$set": { "content_shared_migrated": true } },
+            )
+            .await?;
+    }
 
     // The worker never resumes just because it was running before a restart.
     // Only an explicit WORKER_AUTOSTART=true starts it automatically.

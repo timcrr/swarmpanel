@@ -216,6 +216,16 @@ async fn load_media(state: &AppState, content_id: &str) -> Result<Vec<u8>, Strin
         .map_err(|e| format!("failed to read media: {e}"))
 }
 
+fn snippet(body: &str) -> String {
+    let one_line = body.replace(['\n', '\r'], " ");
+    let trimmed = one_line.trim();
+    if trimmed.chars().count() > 300 {
+        format!("{}…", trimmed.chars().take(300).collect::<String>())
+    } else {
+        trimmed.to_string()
+    }
+}
+
 async fn upload_wall_photo(
     client: &Client,
     cfg: &Config,
@@ -225,97 +235,155 @@ async fn upload_wall_photo(
     filename: Option<&str>,
     mime: &str,
 ) -> Result<String, String> {
-    let mut params = HashMap::new();
-    if target.is_group {
-        params.insert("group_id".to_string(), target.owner_id.abs().to_string());
-    }
-    let upload = vk_call(client, cfg, token, "photos.getWallUploadServer", params).await?;
-    let upload_url = upload
-        .get("upload_url")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "VK did not return an upload URL".to_string())?;
-
     let max_attempts = cfg.upload_retries.max(1);
-    let mut attempt = 0;
-    let upload_response = loop {
-        attempt += 1;
+    let mut last_error = String::new();
+
+    for attempt in 1..=max_attempts {
+        let mut params = HashMap::new();
+        if target.is_group {
+            params.insert("group_id".to_string(), target.owner_id.abs().to_string());
+        }
+        let upload = vk_call(client, cfg, token, "photos.getWallUploadServer", params).await?;
+        let upload_url = upload
+            .get("upload_url")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "VK did not return an upload URL".to_string())?;
+        let upload_host = reqwest::Url::parse(upload_url)
+            .ok()
+            .and_then(|url| url.host_str().map(|host| host.to_string()))
+            .unwrap_or_default();
+        tracing::info!(
+            host = %upload_host,
+            bytes = bytes.len(),
+            mime = %mime,
+            attempt,
+            "uploading photo to VK"
+        );
+
         let part = Part::bytes(bytes.clone())
             .file_name(filename.unwrap_or("image").to_string())
             .mime_str(mime)
             .map_err(|e| format!("invalid image mime type: {e}"))?;
         let form = Form::new().part("photo", part);
-        match client
+
+        let response = match client
             .post(upload_url)
             .timeout(Duration::from_secs(cfg.upload_timeout_secs.max(60)))
             .multipart(form)
             .send()
             .await
         {
-            Ok(response) => break response,
+            Ok(response) => response,
             Err(error) => {
                 let transient = error.is_connect() || error.is_timeout();
-                let message = describe_reqwest(error);
+                last_error = format!("VK photo upload failed: {}", describe_reqwest(error));
                 if !transient || attempt >= max_attempts {
-                    return Err(format!("VK photo upload failed: {message}"));
+                    return Err(last_error);
                 }
                 tracing::warn!(
                     attempt,
                     max_attempts,
-                    error = %message,
+                    error = %last_error,
                     "VK photo upload failed; retrying"
                 );
                 tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
+                continue;
             }
+        };
+
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let body = response.text().await.unwrap_or_default();
+
+        if !status.is_success() {
+            last_error = format!("VK photo upload failed: HTTP {status}: {}", snippet(&body));
+            let transient = status.is_server_error() || status.as_u16() == 429;
+            if !transient || attempt >= max_attempts {
+                return Err(last_error);
+            }
+            tracing::warn!(
+                attempt,
+                max_attempts,
+                status = %status,
+                body = %snippet(&body),
+                "VK photo upload HTTP error; retrying"
+            );
+            tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
+            continue;
         }
-    };
-    let uploaded: Value = upload_response
-        .json()
-        .await
-        .map_err(|e| format!("invalid VK upload response: {e}"))?;
 
-    let photo_value = uploaded.get("photo").cloned().unwrap_or(Value::Null);
-    let photo = photo_value
-        .as_str()
-        .map(|v| v.to_string())
-        .unwrap_or_else(|| photo_value.to_string());
-    let server = uploaded
-        .get("server")
-        .map(|v| {
-            v.as_i64()
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| v.to_string())
-        })
-        .unwrap_or_default();
-    let hash = uploaded
-        .get("hash")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+        let uploaded: Value = match serde_json::from_str(&body) {
+            Ok(value) => value,
+            Err(error) => {
+                last_error = format!(
+                    "invalid VK photo upload response: HTTP {status}, content-type={content_type}, body={}: {error}",
+                    snippet(&body)
+                );
+                if attempt >= max_attempts {
+                    return Err(last_error);
+                }
+                tracing::warn!(
+                    attempt,
+                    max_attempts,
+                    body = %snippet(&body),
+                    "invalid VK photo upload response; retrying with a fresh upload URL"
+                );
+                tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
+                continue;
+            }
+        };
 
-    let mut save = HashMap::new();
-    save.insert("photo".to_string(), photo);
-    save.insert("server".to_string(), server);
-    save.insert("hash".to_string(), hash);
-    if target.is_group {
-        save.insert("group_id".to_string(), target.owner_id.abs().to_string());
-    } else {
-        save.insert("user_id".to_string(), target.owner_id.to_string());
+        let photo_value = uploaded.get("photo").cloned().unwrap_or(Value::Null);
+        let photo = photo_value
+            .as_str()
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| photo_value.to_string());
+        let server = uploaded
+            .get("server")
+            .map(|v| {
+                v.as_i64()
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| v.to_string())
+            })
+            .unwrap_or_default();
+        let hash = uploaded
+            .get("hash")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let mut save = HashMap::new();
+        save.insert("photo".to_string(), photo);
+        save.insert("server".to_string(), server);
+        save.insert("hash".to_string(), hash);
+        if target.is_group {
+            save.insert("group_id".to_string(), target.owner_id.abs().to_string());
+        } else {
+            save.insert("user_id".to_string(), target.owner_id.to_string());
+        }
+
+        let saved = vk_call(client, cfg, token, "photos.saveWallPhoto", save).await?;
+        let first = saved
+            .get(0)
+            .ok_or_else(|| "VK did not return a saved photo".to_string())?;
+        let owner_id = first
+            .get("owner_id")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(target.owner_id);
+        let id = first
+            .get("id")
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| "saved photo has no id".to_string())?;
+
+        return Ok(format!("photo{owner_id}_{id}"));
     }
 
-    let saved = vk_call(client, cfg, token, "photos.saveWallPhoto", save).await?;
-    let first = saved
-        .get(0)
-        .ok_or_else(|| "VK did not return a saved photo".to_string())?;
-    let owner_id = first
-        .get("owner_id")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(target.owner_id);
-    let id = first
-        .get("id")
-        .and_then(|v| v.as_i64())
-        .ok_or_else(|| "saved photo has no id".to_string())?;
-
-    Ok(format!("photo{owner_id}_{id}"))
+    Err(last_error)
 }
 
 async fn upload_wall_video(
@@ -438,7 +506,7 @@ async fn wall_post(
 ) -> Result<Value, String> {
     let mut params = HashMap::new();
     params.insert("owner_id".to_string(), target.owner_id.to_string());
-    if let Some(message) = message {
+    if let Some(message) = message.filter(|value| !value.trim().is_empty()) {
         params.insert("message".to_string(), message.to_string());
     }
     if let Some(attachments) = attachments {

@@ -21,8 +21,8 @@
 
   async function add() {
     error = '';
-    if (!text.trim()) {
-      error = 'Введите текст.';
+    if (!text.trim() && !file) {
+      error = 'Введите текст или выберите фото/видео.';
       return;
     }
 
@@ -44,6 +44,13 @@
     }
   }
 
+  function contentBadge(item: ContentItem): string {
+    if (!item.mime) return 'текст';
+    const hasText = (item.text ?? '').trim().length > 0;
+    if (item.mime.startsWith('video/')) return hasText ? 'текст + видео' : 'видео';
+    return hasText ? 'текст + фото' : 'фото';
+  }
+
   async function toggleStatus(item: ContentItem) {
     const next = item.status === 'available' ? 'used' : 'available';
     try {
@@ -58,7 +65,11 @@
     const value = prompt('Изменить текст', item.text ?? '');
     if (value === null) return;
     const next = value.trim();
-    if (!next || next === item.text) return;
+    if (next === (item.text ?? '')) return;
+    if (!next && !item.mime) {
+      alert('У этого контента нет файла — текст не может быть пустым.');
+      return;
+    }
     const form = new FormData();
     form.append('text', next);
     try {
@@ -88,12 +99,16 @@
 
 <div class="card panel-card">
   <h2>Контент ({contents.length})</h2>
+  <p class="muted" style="font-size:12px;margin-top:0">
+    Контент общий: один и тот же пост могут брать все аккаунты. «Исключить» убирает
+    элемент из пула, «Вернуть в пул» снова делает его доступным.
+  </p>
 
   {#if error}<div class="alert" style="margin-top:12px">{error}</div>{/if}
 
   <form on:submit|preventDefault={add} style="margin-top:12px">
     <div class="field">
-      <label for="text">Текст (ключ уникальности)</label>
+      <label for="text">Текст (необязательно, если есть файл)</label>
       <textarea id="text" bind:value={text} rows="2" placeholder="текст для публикации"></textarea>
     </div>
     <div class="row" style="align-items:flex-end">
@@ -152,13 +167,7 @@
                 </div>
               </td>
               <td>
-                <span class="badge">
-                  {item.mime
-                    ? item.mime.startsWith('video/')
-                      ? 'текст + видео'
-                      : 'текст + фото'
-                    : 'текст'}
-                </span>
+                <span class="badge">{contentBadge(item)}</span>
                 {#if item.filename}
                   <div class="muted truncate" title={item.filename}>{item.filename}</div>
                 {/if}
@@ -167,7 +176,7 @@
               <td>
                 <div class="actions-stack">
                   <button class="btn secondary small" on:click={() => toggleStatus(item)}>
-                    {item.status === 'available' ? 'Использовать' : 'Освободить'}
+                    {item.status === 'available' ? 'Исключить' : 'Вернуть в пул'}
                   </button>
                   <button class="btn secondary small" on:click={() => edit(item)}>Изменить</button>
                   <button class="btn danger small" on:click={() => remove(item._id)}>Удалить</button>

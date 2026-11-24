@@ -9,7 +9,7 @@ use mongodb::{
 use swarm_shared::{ClaimResponse, ContentPayload, ImageAttachment, VideoAttachment};
 
 use crate::auth::MachineAuth;
-use crate::models::{Assignment, Content};
+use crate::models::{Assignment, Content, Machine};
 use crate::state::{AppState, SharedState};
 
 fn now_string() -> String {
@@ -22,6 +22,13 @@ fn now_millis() -> i64 {
 
 fn preview(content: &Content) -> String {
     let text = content.text.clone().unwrap_or_default();
+    if text.trim().is_empty() {
+        return content
+            .filename
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "без текста".to_string());
+    }
     if text.chars().count() > 80 {
         format!("{}…", text.chars().take(80).collect::<String>())
     } else {
@@ -30,9 +37,16 @@ fn preview(content: &Content) -> String {
 }
 
 fn content_kind(content: &Content) -> String {
+    let has_text = content
+        .text
+        .as_deref()
+        .map(|text| !text.trim().is_empty())
+        .unwrap_or(false);
     match (&content.storage_path, content.mime.as_deref()) {
-        (Some(_), Some(mime)) if mime.starts_with("video/") => "text+video".to_string(),
-        (Some(_), _) => "text+image".to_string(),
+        (Some(_), Some(mime)) if mime.starts_with("video/") => {
+            if has_text { "text+video" } else { "video" }.to_string()
+        }
+        (Some(_), _) => if has_text { "text+image" } else { "image" }.to_string(),
         _ => "text".to_string(),
     }
 }
@@ -85,11 +99,10 @@ fn claim_payload(assignment: &Assignment, content: &Content) -> ClaimResponse {
     }
 }
 
-async fn release_items(
+async fn release_link(
     state: &AppState,
     assignment: &Assignment,
     link_status: &str,
-    content_status: &str,
 ) -> anyhow::Result<()> {
     state
         .links
@@ -101,17 +114,59 @@ async fn release_items(
             },
         )
         .await?;
-    state
-        .contents
-        .update_one(
-            doc! { "_id": assignment.content_id, "assignment_id": assignment.id },
-            doc! {
-                "$set": { "status": content_status },
-                "$unset": { "reserved_by": "", "reserved_at": "", "assignment_id": "" }
-            },
-        )
-        .await?;
     Ok(())
+}
+
+/// Content is shared between accounts: it is never reserved or consumed. To
+/// avoid one account posting the same text over and over, prefer content this
+/// account has not used recently, then fall back to the least recently used
+/// item (the oldest entry in the newest-first history).
+async fn pick_content(state: &AppState, machine_id: ObjectId) -> anyhow::Result<Option<Content>> {
+    let recent: Vec<Assignment> = state
+        .assignments
+        .find(doc! {
+            "machine_id": machine_id,
+            "status": { "$in": ["completed", "in_progress"] },
+        })
+        .sort(doc! { "created_at": -1 })
+        .limit(50)
+        .await?
+        .try_collect()
+        .await?;
+    let recent_ids: Vec<ObjectId> = recent.iter().map(|item| item.content_id).collect();
+
+    if !recent_ids.is_empty() {
+        let fresh = state
+            .contents
+            .find_one(doc! {
+                "status": "available",
+                "_id": { "$nin": recent_ids.clone() },
+            })
+            .sort(doc! { "_id": 1 })
+            .await?;
+        if fresh.is_some() {
+            return Ok(fresh);
+        }
+
+        for content_id in recent_ids.iter().rev() {
+            let content = state
+                .contents
+                .find_one(doc! {
+                    "_id": content_id,
+                    "status": "available",
+                })
+                .await?;
+            if content.is_some() {
+                return Ok(content);
+            }
+        }
+    }
+
+    Ok(state
+        .contents
+        .find_one(doc! { "status": "available" })
+        .sort(doc! { "_id": 1 })
+        .await?)
 }
 
 pub async fn expire_assignment(state: &AppState, assignment: &Assignment) -> anyhow::Result<()> {
@@ -126,7 +181,7 @@ pub async fn expire_assignment(state: &AppState, assignment: &Assignment) -> any
         return Ok(());
     }
 
-    release_items(state, assignment, "available", "available").await?;
+    release_link(state, assignment, "available").await?;
     let remaining = state
         .assignments
         .count_documents(doc! {
@@ -181,6 +236,24 @@ pub async fn claim(
         return Ok(None);
     }
 
+    if state.cfg.daily_post_limit > 0 {
+        let today = crate::tokens::day_key_gmt3();
+        let completed_today = if machine.daily_day.as_deref() == Some(today.as_str()) {
+            machine.daily_completed
+        } else {
+            0
+        };
+        if completed_today + in_flight as i64 >= state.cfg.daily_post_limit {
+            tracing::debug!(
+                machine = %machine.machine_name,
+                completed_today,
+                limit = state.cfg.daily_post_limit,
+                "daily post limit reached"
+            );
+            return Ok(None);
+        }
+    }
+
     let assignment_id = ObjectId::new();
     let now = now_string();
 
@@ -205,24 +278,7 @@ pub async fn claim(
         return Ok(None);
     };
 
-    let content = state
-        .contents
-        .find_one_and_update(
-            doc! { "status": "available" },
-            doc! {
-                "$set": {
-                    "status": "reserved",
-                    "reserved_by": machine.machine_id,
-                    "reserved_at": now.clone(),
-                    "assignment_id": assignment_id
-                }
-            },
-        )
-        .sort(doc! { "_id": 1 })
-        .return_document(ReturnDocument::After)
-        .await?;
-
-    let Some(content) = content else {
+    let Some(content) = pick_content(state, machine.machine_id).await? else {
         state
             .links
             .update_one(
@@ -248,13 +304,14 @@ pub async fn claim(
         status: "in_progress".to_string(),
         lease_expires_at: now_ms + state.cfg.lease_secs * 1000,
         result: None,
+        post_url: None,
         error: None,
         created_at: now.clone(),
         finished_at: None,
     };
 
     if let Err(insert_error) = state.assignments.insert_one(&assignment).await {
-        let _ = release_items(state, &assignment, "available", "available").await;
+        let _ = release_link(state, &assignment, "available").await;
         return Err(insert_error.into());
     }
 
@@ -291,7 +348,15 @@ pub async fn complete(
 
     let now = now_string();
     let now_ms = now_millis();
+    let post_url = result
+        .as_ref()
+        .and_then(|value| value.get("url"))
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
     let mut set = doc! { "status": "completed", "finished_at": now.clone() };
+    if let Some(url) = post_url {
+        set.insert("post_url", url);
+    }
     if let Some(value) = result {
         set.insert("result", mongodb::bson::to_bson(&value)?);
     }
@@ -308,7 +373,7 @@ pub async fn complete(
         return Ok(true);
     }
 
-    release_items(state, &assignment, "used", "used").await?;
+    release_link(state, &assignment, "used").await?;
     state
         .links
         .update_one(
@@ -316,25 +381,71 @@ pub async fn complete(
             doc! { "$set": { "used_at": now_ms } },
         )
         .await?;
-    state
-        .contents
-        .update_one(
-            doc! { "_id": assignment.content_id, "status": "used" },
-            doc! { "$set": { "used_at": now_ms } },
-        )
-        .await?;
+    let today = crate::tokens::day_key_gmt3();
+    let update = vec![doc! {
+        "$set": {
+            "completed": { "$add": [ { "$ifNull": ["$completed", 0] }, 1 ] },
+            "daily_completed": {
+                "$cond": [
+                    { "$eq": ["$daily_day", &today] },
+                    { "$add": [ { "$ifNull": ["$daily_completed", 0] }, 1 ] },
+                    1
+                ]
+            },
+            "daily_day": &today,
+            "status": "online",
+            "last_seen_at": &now,
+            "current_assignment_id": "$$REMOVE"
+        }
+    }];
     state
         .machines
-        .update_one(
-            doc! { "_id": machine_id },
-            doc! {
-                "$inc": { "completed": 1 },
-                "$set": { "status": "online", "last_seen_at": now },
-                "$unset": { "current_assignment_id": "" }
-            },
-        )
+        .update_one(doc! { "_id": machine_id }, update)
         .await?;
+
+    if state.cfg.daily_post_limit > 0 {
+        if let Some(machine) = state.machines.find_one(doc! { "_id": machine_id }).await? {
+            if machine.daily_day.as_deref() == Some(today.as_str())
+                && machine.daily_completed >= state.cfg.daily_post_limit
+            {
+                tracing::info!(
+                    machine = %assignment.machine_name,
+                    completed_today = machine.daily_completed,
+                    limit = state.cfg.daily_post_limit,
+                    "daily post limit reached"
+                );
+            }
+        }
+    }
+
     Ok(true)
+}
+
+pub async fn init_daily_counters(state: &AppState) -> anyhow::Result<()> {
+    let today = crate::tokens::day_key_gmt3();
+    let day_start = crate::tokens::day_start_gmt3();
+    let machines: Vec<Machine> = state.machines.find(doc! {}).await?.try_collect().await?;
+    for machine in machines {
+        if machine.daily_day.as_deref() == Some(today.as_str()) {
+            continue;
+        }
+        let count = state
+            .assignments
+            .count_documents(doc! {
+                "machine_id": machine.id,
+                "status": "completed",
+                "finished_at": { "$gte": &day_start },
+            })
+            .await? as i64;
+        state
+            .machines
+            .update_one(
+                doc! { "_id": machine.id },
+                doc! { "$set": { "daily_day": &today, "daily_completed": count } },
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 pub async fn fail(
@@ -374,7 +485,7 @@ pub async fn fail(
     } else {
         "dead"
     };
-    release_items(state, &assignment, link_status, "available").await?;
+    release_link(state, &assignment, link_status).await?;
     state
         .machines
         .update_one(
@@ -414,7 +525,7 @@ pub async fn release(
         return Ok(true);
     }
 
-    release_items(state, &assignment, "available", "available").await?;
+    release_link(state, &assignment, "available").await?;
     state
         .machines
         .update_one(
@@ -470,17 +581,11 @@ async fn reset_used_items(state: &AppState) -> anyhow::Result<()> {
         "$unset": { "reserved_by": "", "reserved_at": "", "assignment_id": "", "used_at": "" }
     };
 
-    let links = state
-        .links
-        .update_many(filter.clone(), update.clone())
-        .await?;
-    let contents = state.contents.update_many(filter, update).await?;
-
-    if links.modified_count + contents.modified_count > 0 {
+    let links = state.links.update_many(filter, update).await?;
+    if links.modified_count > 0 {
         tracing::info!(
             links = links.modified_count,
-            contents = contents.modified_count,
-            "reset used items back to available"
+            "reset used links back to available"
         );
     }
     Ok(())
