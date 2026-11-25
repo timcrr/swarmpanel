@@ -125,3 +125,18 @@ pub struct Assignment {
     #[serde(default)]
     pub finished_at: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JoinRequest {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub machine_id: ObjectId,
+    pub machine_name: String,
+    pub group_id: i64,
+    pub group_url: String,
+    pub status: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}

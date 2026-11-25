@@ -9,6 +9,7 @@
     "login": "node src/main.js login",
     "set-token": "node src/main.js set-token",
     "refresh": "node src/main.js refresh",
+    "joins": "node src/main.js joins",
     "status": "node src/main.js status",
     "daemon": "node src/main.js daemon"
   },

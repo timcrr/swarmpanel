@@ -77,6 +77,11 @@ fn router(state: SharedState) -> Router {
             "/assignments/{id}/release",
             post(routes_admin::release_assignment),
         )
+        .route("/join-requests", get(routes_admin::list_join_requests))
+        .route(
+            "/join-requests/{id}/complete",
+            post(routes_admin::complete_join_request),
+        )
         .route("/stats", get(routes_admin::stats))
         .route("/worker", get(routes_admin::get_worker))
         .route("/worker/start", post(routes_admin::start_worker))

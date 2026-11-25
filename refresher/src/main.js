@@ -60,6 +60,16 @@ const ACCOUNT_MAX_DELAY_SECS = Math.max(
     ? Number(process.env.ACCOUNT_MAX_DELAY_SECS)
     : 90
 );
+const JOIN_POLL_SECS = Math.max(1, Number(process.env.JOIN_POLL_SECS || 5));
+const JOIN_TIMEOUT_SECS = Math.max(10, Number(process.env.JOIN_TIMEOUT_SECS || 180));
+const JOIN_WORKER_ENABLED = process.env.JOIN_WORKER_ENABLED !== 'false';
+
+function joinHeadless() {
+  const value = String(process.env.JOIN_HEADLESS || '').toLowerCase();
+  if (value === 'true' || value === '1') return true;
+  if (value === 'false' || value === '0') return false;
+  return process.env.HEADLESS === 'true';
+}
 const LOGIN_START_URL = process.env.LOGIN_START_URL || 'https://vk.com/';
 const USER_AGENT = process.env.USER_AGENT || '';
 const IGNORE_HTTPS_ERRORS = ['1', 'true', 'yes'].includes(
@@ -101,6 +111,47 @@ async function pauseBetweenAccounts() {
   if (seconds <= 0) return;
   log(`waiting ${seconds}s before the next account`);
   await sleep(seconds * 1000);
+}
+
+function browserLaunchOptions(headless) {
+  const proxy = PROXY_SERVER
+    ? {
+        server: PROXY_SERVER,
+        ...(PROXY_USERNAME ? { username: PROXY_USERNAME } : {}),
+        ...(PROXY_PASSWORD ? { password: PROXY_PASSWORD } : {})
+      }
+    : undefined;
+  const args = ['--disable-quic', ...EXTRA_ARGS];
+  if (NO_SANDBOX) args.push('--no-sandbox');
+  return {
+    headless,
+    locale: 'ru-RU',
+    timezoneId: 'Europe/Moscow',
+    viewport: { width: 1280, height: 900 },
+    ignoreHTTPSErrors: IGNORE_HTTPS_ERRORS,
+    args,
+    ...(USER_AGENT ? { userAgent: USER_AGENT } : {}),
+    ...(BROWSER_CHANNEL ? { channel: BROWSER_CHANNEL } : {}),
+    ...(proxy ? { proxy } : {})
+  };
+}
+
+function logBrowserConfig() {
+  if (PROXY_SERVER) {
+    log(`using proxy ${PROXY_SERVER.replace(/\/\/.*@/, '//***@')}`);
+  }
+  if (BROWSER_CHANNEL) log(`browser channel=${BROWSER_CHANNEL}`);
+}
+
+let browserChain = Promise.resolve();
+
+function withBrowserLock(task) {
+  const result = browserChain.then(task, task);
+  browserChain = result.then(
+    () => undefined,
+    () => undefined
+  );
+  return result;
 }
 
 async function readJsonAccounts() {
@@ -319,6 +370,25 @@ async function panelRequest(pathname, token, options = {}) {
     );
   }
   return data;
+}
+
+let cachedPanelToken = null;
+
+async function fetchPanel(pathname, options = {}) {
+  let token = cachedPanelToken;
+  if (!token) {
+    token = await panelToken();
+    cachedPanelToken = token;
+  }
+  try {
+    return await panelRequest(pathname, token, options);
+  } catch (error) {
+    if (!String(error.message).includes('HTTP 401')) throw error;
+    cachedPanelToken = null;
+    token = await panelToken();
+    cachedPanelToken = token;
+    return await panelRequest(pathname, token, options);
+  }
 }
 
 async function vkUser(token) {
@@ -654,7 +724,7 @@ async function applyToken({ account, machine, panelAuth, tokenInfo }) {
   }
 }
 
-async function runAccount(account, { interactive, machine, panelAuth, relogin = false }) {
+async function runAccountInner(account, { interactive, machine, panelAuth, relogin = false }) {
   const dir = profileDir(account);
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
 
@@ -665,33 +735,12 @@ async function runAccount(account, { interactive, machine, panelAuth, relogin = 
       ? false
       : process.env.HEADLESS !== 'false';
   log(`${interactive ? 'login' : 'refresh'} ${account.name} (headless=${headless}) profile=${dir}`);
+  logBrowserConfig();
 
-  const proxy = PROXY_SERVER
-    ? {
-        server: PROXY_SERVER,
-        ...(PROXY_USERNAME ? { username: PROXY_USERNAME } : {}),
-        ...(PROXY_PASSWORD ? { password: PROXY_PASSWORD } : {})
-      }
-    : undefined;
-  if (proxy) {
-    log(`using proxy ${PROXY_SERVER.replace(/\/\/.*@/, '//***@')}`);
-  }
-  if (BROWSER_CHANNEL) log(`browser channel=${BROWSER_CHANNEL}`);
-
-  const args = ['--disable-quic', ...EXTRA_ARGS];
-  if (NO_SANDBOX) args.push('--no-sandbox');
-
-  const context = await chromium.launchPersistentContext(dir, {
-    headless,
-    locale: 'ru-RU',
-    timezoneId: 'Europe/Moscow',
-    viewport: { width: 1280, height: 900 },
-    ignoreHTTPSErrors: IGNORE_HTTPS_ERRORS,
-    args,
-    ...(USER_AGENT ? { userAgent: USER_AGENT } : {}),
-    ...(BROWSER_CHANNEL ? { channel: BROWSER_CHANNEL } : {}),
-    ...(proxy ? { proxy } : {})
-  });
+  const context = await chromium.launchPersistentContext(
+    dir,
+    browserLaunchOptions(headless)
+  );
 
   // VK redirects to blank.html with the token in the fragment and some servers
   // answer that POST with 405, which aborts the navigation in Chromium. Serve a
@@ -806,6 +855,10 @@ async function runAccount(account, { interactive, machine, panelAuth, relogin = 
   }
 }
 
+function runAccount(account, options) {
+  return withBrowserLock(() => runAccountInner(account, options));
+}
+
 function findMachine(machines, account) {
   if (account.machine_id) {
     const byId = machines.find((machine) => machine._id === account.machine_id);
@@ -899,6 +952,159 @@ async function loginAccounts(names) {
   return failed;
 }
 
+const JOINED_MARKERS = [
+  'Вы подписаны',
+  'Отписаться',
+  'Вы вступили',
+  'Вы участник',
+  'Вы состоите',
+  'You are subscribed',
+  'Leave'
+];
+const PENDING_MARKERS = [
+  'Заявка отправлена',
+  'Заявка на вступление',
+  'Заявка рассматривается',
+  'Заявка отправлена на рассмотрение',
+  'Request sent',
+  'Request pending'
+];
+
+async function pageText(page) {
+  return page.locator('body').innerText().catch(() => '');
+}
+
+async function clickJoinButton(page) {
+  const selectors = [
+    'button:has-text("Подписаться")',
+    'button:has-text("Вступить")',
+    'button:has-text("Присоединиться")',
+    'button:has-text("Подать заявку")',
+    'a:has-text("Подписаться")',
+    'a:has-text("Вступить")',
+    '[role="button"]:has-text("Подписаться")',
+    '[role="button"]:has-text("Вступить")',
+    'button:has-text("Join")',
+    'button:has-text("Follow")'
+  ];
+  for (const selector of selectors) {
+    const button = page.locator(selector).first();
+    if ((await button.count().catch(() => 0)) === 0) continue;
+    if (!(await button.isVisible().catch(() => false))) continue;
+    try {
+      await button.click({ timeout: 3000 });
+      log(`clicked join button (${selector})`);
+      return true;
+    } catch {
+      // try the next selector
+    }
+  }
+  return false;
+}
+
+async function waitForJoinOutcome(page) {
+  const deadline = Date.now() + JOIN_TIMEOUT_SECS * 1000;
+  let clicked = false;
+  while (Date.now() < deadline) {
+    const text = await pageText(page);
+    if (JOINED_MARKERS.some((marker) => text.includes(marker))) {
+      return { ok: true };
+    }
+    if (PENDING_MARKERS.some((marker) => text.includes(marker))) {
+      return { ok: false, error: 'membership request pending / requires approval' };
+    }
+    if (await isLoginPage(page)) {
+      throw new Error('VK session expired; run login');
+    }
+    if (!clicked) clicked = await clickJoinButton(page);
+    await page.waitForTimeout(1000);
+  }
+  return {
+    ok: false,
+    error: 'timeout waiting for membership (captcha? solve it in the browser)'
+  };
+}
+
+async function reportJoin(id, ok, error) {
+  await fetchPanel(`/api/join-requests/${id}/complete`, {
+    method: 'POST',
+    body: JSON.stringify({ ok, error: error || null })
+  });
+}
+
+async function processJoinRequestInner(request) {
+  const accounts = await loadAccounts();
+  const account =
+    accounts.find(
+      (item) =>
+        item.machine_id === request.machine_id || item.name === request.machine_name
+    ) || { name: request.machine_name, profile: request.machine_name };
+  const dir = profileDir(account);
+  if (!fsSync.existsSync(dir)) {
+    throw new Error(`no browser profile for ${account.name}; run login`);
+  }
+
+  const headless = joinHeadless();
+  const groupUrl = request.group_url || `https://vk.com/club${request.group_id}`;
+  log(
+    `join ${account.name} group=${request.group_id} headless=${headless} url=${groupUrl}`
+  );
+  logBrowserConfig();
+  const context = await chromium.launchPersistentContext(
+    dir,
+    browserLaunchOptions(headless)
+  );
+  try {
+    const statePath = path.join(dir, 'storage-state.json');
+    await restoreStorageState(context, statePath);
+    const page = context.pages()[0] || (await context.newPage());
+    await page
+      .goto(groupUrl, { waitUntil: 'domcontentloaded', timeout: 60000 })
+      .catch((error) => log(`join navigation: ${error.message}`));
+    if (await isLoginPage(page)) {
+      throw new Error('VK session expired; run login');
+    }
+
+    const outcome = await waitForJoinOutcome(page);
+    if (!outcome.ok) throw new Error(outcome.error);
+
+    await saveStorageState(context, statePath);
+    await reportJoin(request._id, true, null);
+    log(`joined ${account.name} -> group ${request.group_id}`);
+  } catch (error) {
+    await reportJoin(request._id, false, error.message).catch((reportError) =>
+      log(`join report failed: ${reportError.message}`)
+    );
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
+function processJoinRequest(request) {
+  return withBrowserLock(() => processJoinRequestInner(request));
+}
+
+async function processJoinRequests() {
+  const requests = await fetchPanel('/api/join-requests?status=pending');
+  if (!Array.isArray(requests) || requests.length === 0) return 0;
+
+  log(`join queue: ${requests.length} request(s)`);
+  let failed = 0;
+  for (const request of requests) {
+    try {
+      await processJoinRequest(request);
+    } catch (error) {
+      failed += 1;
+      log(
+        `join ERROR ${request.machine_name} group=${request.group_id}: ${error.message}`
+      );
+    }
+    await sleep(5000);
+  }
+  return failed;
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const command = argv[0];
@@ -961,10 +1167,39 @@ async function main() {
     return;
   }
 
+  if (command === 'joins') {
+    log(
+      `join worker started: poll=${JOIN_POLL_SECS}s timeout=${JOIN_TIMEOUT_SECS}s headless=${joinHeadless()}`
+    );
+    for (;;) {
+      try {
+        const failed = await processJoinRequests();
+        if (failed > 0) log(`join cycle: ${failed} error(s)`);
+      } catch (error) {
+        log(`join cycle failed: ${error.message}`);
+      }
+      await sleep(JOIN_POLL_SECS * 1000);
+    }
+  }
+
   if (command === 'daemon') {
     log(
       `daemon started: interval=${REFRESH_INTERVAL_SECS}s, refresh when < ${REFRESH_BEFORE_SECS}s left`
     );
+    (async () => {
+      if (!JOIN_WORKER_ENABLED) {
+        log('browser join worker disabled in daemon (JOIN_WORKER_ENABLED=false)');
+        return;
+      }
+      for (;;) {
+        try {
+          await processJoinRequests();
+        } catch (error) {
+          log(`join cycle failed: ${error.message}`);
+        }
+        await sleep(JOIN_POLL_SECS * 1000);
+      }
+    })();
     await sleep(INITIAL_DELAY_SECS * 1000);
     for (;;) {
       try {
@@ -978,7 +1213,7 @@ async function main() {
   }
 
   console.log(
-    'usage: node src/main.js add <name...> | list | login [name...] | set-token <name> <url> | refresh [name] [--force] [--headed] [--relogin] | status | daemon'
+    'usage: node src/main.js add <name...> | list | login [name...] | set-token <name> <url> | refresh [name] [--force] [--headed] [--relogin] | joins | status | daemon'
   );
   process.exitCode = 2;
 }

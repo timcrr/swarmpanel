@@ -29,6 +29,7 @@ pub struct Config {
     pub daily_post_limit: i64,
     pub join_post_min_delay_secs: u64,
     pub join_post_max_delay_secs: u64,
+    pub join_browser_timeout_secs: u64,
 }
 
 impl Config {
@@ -132,6 +133,10 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(15),
+            join_browser_timeout_secs: env::var("JOIN_BROWSER_TIMEOUT_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(300),
         }
     }
 }

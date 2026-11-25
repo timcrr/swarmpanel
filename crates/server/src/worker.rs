@@ -285,7 +285,17 @@ async fn run_cycle(
         "server worker claimed work"
     );
 
-    match crate::vk::execute(state, client, &state.cfg, &token, &work).await {
+    match crate::vk::execute(
+        state,
+        client,
+        &state.cfg,
+        &token,
+        machine.id,
+        &machine.name,
+        &work,
+    )
+    .await
+    {
         Ok(result) => {
             claim::complete(state, machine.id, assignment_id, Some(result)).await?;
         }

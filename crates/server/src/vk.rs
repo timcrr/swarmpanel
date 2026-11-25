@@ -529,76 +529,198 @@ async fn wall_post(
     }))
 }
 
-async fn ensure_group_membership(
+async fn group_membership(
     client: &Client,
     cfg: &Config,
     token: &str,
+    group_id: i64,
+    user_id: Option<i64>,
+) -> Result<bool, String> {
+    let mut params = HashMap::new();
+    params.insert("group_id".to_string(), group_id.to_string());
+    if let Some(user_id) = user_id {
+        params.insert("user_id".to_string(), user_id.to_string());
+    }
+    let response = vk_call(client, cfg, token, "groups.isMember", params).await?;
+    Ok(response
+        .get("member")
+        .and_then(|value| value.as_i64())
+        .unwrap_or(0)
+        == 1)
+}
+
+async fn request_browser_join(
+    state: &AppState,
+    cfg: &Config,
+    machine_id: ObjectId,
+    machine_name: &str,
+    group_id: i64,
+    group_url: &str,
+) -> Result<(), String> {
+    if cfg.join_browser_timeout_secs == 0 {
+        return Err(
+            "membership is not confirmed and browser join is disabled (JOIN_BROWSER_TIMEOUT_SECS=0)"
+                .to_string(),
+        );
+    }
+
+    let existing = state
+        .join_requests
+        .find_one(doc! {
+            "machine_id": machine_id,
+            "group_id": group_id,
+            "status": { "$in": ["pending", "processing"] }
+        })
+        .await
+        .map_err(|error| format!("failed to look up join request: {error}"))?;
+
+    let request_id = if let Some(request) = existing {
+        request.id
+    } else {
+        let id = ObjectId::new();
+        let now = chrono::Utc::now().to_rfc3339();
+        let request = crate::models::JoinRequest {
+            id,
+            machine_id,
+            machine_name: machine_name.to_string(),
+            group_id,
+            group_url: group_url.to_string(),
+            status: "pending".to_string(),
+            error: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        state
+            .join_requests
+            .insert_one(&request)
+            .await
+            .map_err(|error| format!("failed to create join request: {error}"))?;
+        id
+    };
+
+    tracing::info!(
+        machine = %machine_name,
+        group_id,
+        "waiting for browser join (start `refresher joins`)"
+    );
+
+    let deadline =
+        std::time::Instant::now() + Duration::from_secs(cfg.join_browser_timeout_secs.max(1));
+    loop {
+        let request = state
+            .join_requests
+            .find_one(doc! { "_id": request_id })
+            .await
+            .map_err(|error| format!("failed to poll join request: {error}"))?;
+        let Some(request) = request else {
+            return Err("join request disappeared".to_string());
+        };
+        match request.status.as_str() {
+            "done" => return Ok(()),
+            "failed" => {
+                return Err(request
+                    .error
+                    .unwrap_or_else(|| "browser join failed".to_string()))
+            }
+            _ => {}
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = state
+                .join_requests
+                .update_one(
+                    doc! { "_id": request_id },
+                    doc! {
+                        "$set": {
+                            "status": "failed",
+                            "error": "timeout waiting for browser join",
+                            "updated_at": chrono::Utc::now().to_rfc3339()
+                        }
+                    },
+                )
+                .await;
+            return Err(
+                "timeout waiting for browser join; start `node src/main.js joins` or the refresher daemon"
+                    .to_string(),
+            );
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+struct GroupJoinContext<'a> {
+    state: &'a AppState,
+    client: &'a Client,
+    cfg: &'a Config,
+    token: &'a str,
+    machine_id: ObjectId,
+    machine_name: &'a str,
+    group_url: &'a str,
+}
+
+async fn browser_join_and_confirm(
+    ctx: &GroupJoinContext<'_>,
+    group_id: i64,
+    user_id: Option<i64>,
+) -> Result<bool, String> {
+    request_browser_join(
+        ctx.state,
+        ctx.cfg,
+        ctx.machine_id,
+        ctx.machine_name,
+        group_id,
+        ctx.group_url,
+    )
+    .await?;
+    match group_membership(ctx.client, ctx.cfg, ctx.token, group_id, user_id).await {
+        Ok(true) => Ok(true),
+        Ok(false) => Err(format!(
+            "browser join finished for community {group_id}, but VK reports not a member (request pending or restricted)"
+        )),
+        // The token may not have the groups scope; the browser itself confirmed
+        // the membership, so trust it.
+        Err(_) => Ok(true),
+    }
+}
+
+async fn ensure_group_membership(
+    ctx: &GroupJoinContext<'_>,
     target: &Target,
 ) -> Result<bool, String> {
-    let group_id = target.owner_id.abs().to_string();
-    let user_id = vk_call(client, cfg, token, "users.get", HashMap::new())
+    let group_id = target.owner_id.abs();
+    let user_id = vk_call(ctx.client, ctx.cfg, ctx.token, "users.get", HashMap::new())
         .await
         .ok()
         .and_then(|response| response.get(0).cloned())
         .and_then(|user| user.get("id").and_then(|value| value.as_i64()));
 
-    let mut check = HashMap::new();
-    check.insert("group_id".to_string(), group_id.clone());
-    if let Some(user_id) = user_id {
-        check.insert("user_id".to_string(), user_id.to_string());
-    }
-
-    if let Ok(response) = vk_call(client, cfg, token, "groups.isMember", check.clone()).await {
-        if response
-            .get("member")
-            .and_then(|value| value.as_i64())
-            .unwrap_or(0)
-            == 1
-        {
-            return Ok(false);
-        }
+    if let Ok(true) = group_membership(ctx.client, ctx.cfg, ctx.token, group_id, user_id).await {
+        return Ok(false);
     }
 
     let mut join = HashMap::new();
-    join.insert("group_id".to_string(), group_id.clone());
-    match vk_call(client, cfg, token, "groups.join", join).await {
+    join.insert("group_id".to_string(), group_id.to_string());
+    match vk_call(ctx.client, ctx.cfg, ctx.token, "groups.join", join).await {
         Ok(_) => {
-            tracing::info!(group_id = %group_id, "joined VK community before posting");
-            if let Ok(response) = vk_call(client, cfg, token, "groups.isMember", check).await {
-                if response
-                    .get("member")
-                    .and_then(|value| value.as_i64())
-                    .unwrap_or(0)
-                    != 1
-                {
-                    tracing::warn!(
-                        group_id = %group_id,
-                        "VK community membership not confirmed (request pending or restricted)"
-                    );
-                }
+            tracing::info!(group_id, "joined VK community via API before posting");
+            if let Ok(true) =
+                group_membership(ctx.client, ctx.cfg, ctx.token, group_id, user_id).await
+            {
+                return Ok(true);
             }
-            Ok(true)
+            browser_join_and_confirm(ctx, group_id, user_id).await
         }
         Err(error) => {
-            let mut check_again = HashMap::new();
-            check_again.insert("group_id".to_string(), group_id.clone());
-            if let Some(user_id) = user_id {
-                check_again.insert("user_id".to_string(), user_id.to_string());
-            }
-            if let Ok(response) = vk_call(client, cfg, token, "groups.isMember", check_again).await
+            if let Ok(true) =
+                group_membership(ctx.client, ctx.cfg, ctx.token, group_id, user_id).await
             {
-                if response
-                    .get("member")
-                    .and_then(|value| value.as_i64())
-                    .unwrap_or(0)
-                    == 1
-                {
-                    return Ok(false);
-                }
+                return Ok(false);
             }
-            Err(format!(
-                "could not join VK community {group_id} (token needs 'groups' scope): {error}"
-            ))
+            match browser_join_and_confirm(ctx, group_id, user_id).await {
+                Ok(joined) => Ok(joined),
+                Err(browser_error) => Err(format!(
+                    "could not join VK community {group_id} (token needs 'groups' scope): {error}; {browser_error}"
+                )),
+            }
         }
     }
 }
@@ -619,6 +741,8 @@ pub async fn execute(
     client: &Client,
     cfg: &Config,
     token: &str,
+    machine_id: ObjectId,
+    machine_name: &str,
     claim: &ClaimResponse,
 ) -> Result<Value, String> {
     let target = resolve_target(client, cfg, token, &claim.url).await?;
@@ -629,7 +753,18 @@ pub async fn execute(
     );
 
     if target.is_group {
-        let joined = ensure_group_membership(client, cfg, token, &target).await?;
+        let group_id = target.owner_id.abs();
+        let group_url = format!("https://vk.com/club{group_id}");
+        let ctx = GroupJoinContext {
+            state,
+            client,
+            cfg,
+            token,
+            machine_id,
+            machine_name,
+            group_url: &group_url,
+        };
+        let joined = ensure_group_membership(&ctx, &target).await?;
         if joined {
             let seconds = join_post_delay_secs(cfg);
             if seconds > 0 {
@@ -637,6 +772,7 @@ pub async fn execute(
                 tokio::time::sleep(Duration::from_secs(seconds)).await;
             }
         }
+        tracing::info!(group_id, "group membership confirmed");
     }
 
     match &claim.content {

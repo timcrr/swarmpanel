@@ -20,7 +20,7 @@ use crate::auth;
 use crate::claim;
 use crate::error::{bad, conflict, internal, not_found, ApiError};
 use crate::json::to_json;
-use crate::models::{Assignment, Content, Link, Machine, RevokedToken};
+use crate::models::{Assignment, Content, JoinRequest, Link, Machine, RevokedToken};
 use crate::state::SharedState;
 
 #[derive(Debug, Deserialize)]
@@ -65,6 +65,13 @@ pub struct SetStatus {
 #[derive(Debug, Deserialize)]
 pub struct UpdateSettings {
     reset_after_secs: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CompleteJoinRequest {
+    ok: bool,
+    #[serde(default)]
+    error: Option<String>,
 }
 
 fn parse_id(raw: &str) -> Result<ObjectId, ApiError> {
@@ -1251,4 +1258,61 @@ pub async fn stats(State(state): State<SharedState>) -> Result<Json<Value>, ApiE
             "expired": assignments_expired,
         }
     })))
+}
+
+pub async fn list_join_requests(
+    State(state): State<SharedState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let status = query
+        .get("status")
+        .filter(|value| !value.is_empty())
+        .cloned()
+        .unwrap_or_else(|| "pending".to_string());
+    let requests: Vec<JoinRequest> = state
+        .join_requests
+        .find(doc! { "status": status })
+        .sort(doc! { "created_at": 1 })
+        .limit(100)
+        .await
+        .map_err(internal)?
+        .try_collect()
+        .await
+        .map_err(internal)?;
+    Ok(Json(to_json(&requests)))
+}
+
+pub async fn complete_join_request(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+    Json(body): Json<CompleteJoinRequest>,
+) -> Result<StatusCode, ApiError> {
+    let id = parse_id(&id)?;
+    let status = if body.ok { "done" } else { "failed" };
+    let result = state
+        .join_requests
+        .update_one(
+            doc! { "_id": id, "status": { "$in": ["pending", "processing"] } },
+            doc! {
+                "$set": {
+                    "status": status,
+                    "error": body.error,
+                    "updated_at": chrono::Utc::now().to_rfc3339()
+                }
+            },
+        )
+        .await
+        .map_err(internal)?;
+    if result.modified_count == 0 {
+        let exists = state
+            .join_requests
+            .find_one(doc! { "_id": id })
+            .await
+            .map_err(internal)?
+            .is_some();
+        if !exists {
+            return Err(not_found("запрос на подписку не найден"));
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
 }

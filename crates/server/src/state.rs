@@ -6,7 +6,7 @@ use std::sync::{
 use mongodb::{bson::doc, Database};
 
 use crate::config::Config;
-use crate::models::{Assignment, Content, Link, Machine, RevokedToken, Settings};
+use crate::models::{Assignment, Content, JoinRequest, Link, Machine, RevokedToken, Settings};
 
 pub struct AppState {
     pub cfg: Config,
@@ -14,6 +14,7 @@ pub struct AppState {
     pub contents: mongodb::Collection<Content>,
     pub machines: mongodb::Collection<Machine>,
     pub assignments: mongodb::Collection<Assignment>,
+    pub join_requests: mongodb::Collection<JoinRequest>,
     pub settings: mongodb::Collection<Settings>,
     pub revoked_tokens: mongodb::Collection<RevokedToken>,
     pub reset_after_secs: AtomicI64,
@@ -31,6 +32,7 @@ impl AppState {
             contents: db.collection("contents"),
             machines: db.collection("machines"),
             assignments: db.collection("assignments"),
+            join_requests: db.collection("join_requests"),
             settings: db.collection("settings"),
             revoked_tokens: db.collection("revoked_tokens"),
             reset_after_secs: AtomicI64::new(0),
@@ -106,6 +108,23 @@ pub async fn init_indexes(state: &AppState) -> anyhow::Result<()> {
         .create_index(
             IndexModel::builder()
                 .keys(doc! { "created_at": -1 })
+                .build(),
+        )
+        .await?;
+
+    state
+        .join_requests
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! { "status": 1, "created_at": 1 })
+                .build(),
+        )
+        .await?;
+    state
+        .join_requests
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! { "machine_id": 1, "group_id": 1, "status": 1 })
                 .build(),
         )
         .await?;
