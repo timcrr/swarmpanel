@@ -72,6 +72,8 @@ pub struct CompleteJoinRequest {
     ok: bool,
     #[serde(default)]
     error: Option<String>,
+    #[serde(default)]
+    joined: Option<bool>,
 }
 
 fn parse_id(raw: &str) -> Result<ObjectId, ApiError> {
@@ -1297,6 +1299,7 @@ pub async fn complete_join_request(
                 "$set": {
                     "status": status,
                     "error": body.error,
+                    "joined": body.joined,
                     "updated_at": chrono::Utc::now().to_rfc3339()
                 }
             },

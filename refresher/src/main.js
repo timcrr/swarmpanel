@@ -1008,7 +1008,7 @@ async function waitForJoinOutcome(page) {
   while (Date.now() < deadline) {
     const text = await pageText(page);
     if (JOINED_MARKERS.some((marker) => text.includes(marker))) {
-      return { ok: true };
+      return { ok: true, joined: clicked };
     }
     if (PENDING_MARKERS.some((marker) => text.includes(marker))) {
       return { ok: false, error: 'membership request pending / requires approval' };
@@ -1025,10 +1025,10 @@ async function waitForJoinOutcome(page) {
   };
 }
 
-async function reportJoin(id, ok, error) {
+async function reportJoin(id, ok, error, joined = false) {
   await fetchPanel(`/api/join-requests/${id}/complete`, {
     method: 'POST',
-    body: JSON.stringify({ ok, error: error || null })
+    body: JSON.stringify({ ok, error: error || null, joined })
   });
 }
 
@@ -1069,10 +1069,10 @@ async function processJoinRequestInner(request) {
     if (!outcome.ok) throw new Error(outcome.error);
 
     await saveStorageState(context, statePath);
-    await reportJoin(request._id, true, null);
-    log(`joined ${account.name} -> group ${request.group_id}`);
+    await reportJoin(request._id, true, null, outcome.joined);
+    log(`joined ${account.name} -> group ${request.group_id} (clicked=${outcome.joined})`);
   } catch (error) {
-    await reportJoin(request._id, false, error.message).catch((reportError) =>
+    await reportJoin(request._id, false, error.message, false).catch((reportError) =>
       log(`join report failed: ${reportError.message}`)
     );
     throw error;

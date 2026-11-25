@@ -536,6 +536,19 @@ async fn wall_post(
     }))
 }
 
+async fn leave_group(
+    client: &Client,
+    cfg: &Config,
+    token: &str,
+    group_id: i64,
+) -> Result<(), String> {
+    let mut params = HashMap::new();
+    params.insert("group_id".to_string(), group_id.to_string());
+    vk_call(client, cfg, token, "groups.leave", params)
+        .await
+        .map(|_| ())
+}
+
 async fn group_membership(
     client: &Client,
     cfg: &Config,
@@ -625,7 +638,7 @@ async fn request_browser_join(
     machine_name: &str,
     group_id: i64,
     group_url: &str,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     if cfg.join_browser_timeout_secs == 0 {
         return Err(
             "membership is not confirmed and browser join is disabled (JOIN_BROWSER_TIMEOUT_SECS=0)"
@@ -656,6 +669,7 @@ async fn request_browser_join(
             group_url: group_url.to_string(),
             status: "pending".to_string(),
             error: None,
+            joined: None,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -685,7 +699,7 @@ async fn request_browser_join(
             return Err("join request disappeared".to_string());
         };
         match request.status.as_str() {
-            "done" => return Ok(()),
+            "done" => return Ok(request.joined.unwrap_or(false)),
             "failed" => {
                 return Err(request
                     .error
@@ -732,7 +746,7 @@ async fn browser_join_and_confirm(
     group_id: i64,
     user_id: Option<i64>,
 ) -> Result<bool, String> {
-    request_browser_join(
+    let joined = request_browser_join(
         ctx.state,
         ctx.cfg,
         ctx.machine_id,
@@ -742,13 +756,13 @@ async fn browser_join_and_confirm(
     )
     .await?;
     match group_membership_retry(ctx.client, ctx.cfg, ctx.token, group_id, user_id).await {
-        Ok(true) => Ok(true),
+        Ok(true) => Ok(joined),
         Ok(false) => {
             tracing::info!(
                 group_id,
                 "browser page reports membership, but groups.isMember says no yet; continuing (VK lag or public page)"
             );
-            Ok(true)
+            Ok(joined)
         }
         Err(error) => {
             tracing::info!(
@@ -756,7 +770,7 @@ async fn browser_join_and_confirm(
                 error = %error,
                 "could not verify membership via API after browser join; continuing"
             );
-            Ok(true)
+            Ok(joined)
         }
     }
 }
@@ -845,6 +859,7 @@ pub async fn execute(
         "resolved VK target"
     );
 
+    let mut joined_now = false;
     let mut post_as_group = false;
     if target.is_group {
         let group_id = target.owner_id.abs();
@@ -860,6 +875,7 @@ pub async fn execute(
             group_url: &group_url,
         };
         let joined = ensure_group_membership(&ctx, &target).await?;
+        joined_now = joined;
         if joined {
             let seconds = join_post_delay_secs(cfg);
             if seconds > 0 {
@@ -898,7 +914,7 @@ pub async fn execute(
         tracing::info!(group_id, post_as_group, "posting to VK community");
     }
 
-    match &claim.content {
+    let result = match &claim.content {
         ContentPayload::Text {
             id,
             text,
@@ -944,7 +960,21 @@ pub async fn execute(
                 wall_post(client, cfg, token, &target, Some(text), None, post_as_group).await
             }
         }
+    }?;
+
+    if target.is_group && joined_now && cfg.leave_group_after_post {
+        let group_id = target.owner_id.abs();
+        match leave_group(client, cfg, token, group_id).await {
+            Ok(()) => tracing::info!(group_id, "left VK community after posting"),
+            Err(error) => tracing::warn!(
+                group_id,
+                error = %error,
+                "failed to leave VK community after posting (token may lack groups scope)"
+            ),
+        }
     }
+
+    Ok(result)
 }
 
 #[cfg(test)]

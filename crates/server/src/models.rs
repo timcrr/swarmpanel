@@ -137,6 +137,10 @@ pub struct JoinRequest {
     pub status: String,
     #[serde(default)]
     pub error: Option<String>,
+    /// Whether the browser worker actually clicked the join button (false if
+    /// the page already showed "Вы подписаны").
+    #[serde(default)]
+    pub joined: Option<bool>,
     pub created_at: String,
     pub updated_at: String,
 }

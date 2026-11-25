@@ -31,6 +31,7 @@ pub struct Config {
     pub join_post_max_delay_secs: u64,
     pub join_browser_timeout_secs: u64,
     pub group_post_require_permission: bool,
+    pub leave_group_after_post: bool,
 }
 
 impl Config {
@@ -146,6 +147,14 @@ impl Config {
                     )
                 })
                 .unwrap_or(false),
+            leave_group_after_post: env::var("LEAVE_GROUP_AFTER_POST")
+                .map(|value| {
+                    !matches!(
+                        value.trim().to_ascii_lowercase().as_str(),
+                        "0" | "false" | "no"
+                    )
+                })
+                .unwrap_or(true),
         }
     }
 }
