@@ -30,6 +30,7 @@ pub struct Config {
     pub join_post_min_delay_secs: u64,
     pub join_post_max_delay_secs: u64,
     pub join_browser_timeout_secs: u64,
+    pub group_post_require_permission: bool,
 }
 
 impl Config {
@@ -128,15 +129,23 @@ impl Config {
             join_post_min_delay_secs: env::var("JOIN_POST_MIN_DELAY_SECS")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(10),
+                .unwrap_or(20),
             join_post_max_delay_secs: env::var("JOIN_POST_MAX_DELAY_SECS")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(15),
+                .unwrap_or(30),
             join_browser_timeout_secs: env::var("JOIN_BROWSER_TIMEOUT_SECS")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(300),
+            group_post_require_permission: env::var("GROUP_POST_REQUIRE_PERMISSION")
+                .map(|value| {
+                    matches!(
+                        value.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes"
+                    )
+                })
+                .unwrap_or(false),
         }
     }
 }

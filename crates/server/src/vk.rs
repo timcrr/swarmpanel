@@ -509,6 +509,7 @@ async fn wall_post(
     target: &Target,
     message: Option<&str>,
     attachments: Option<&str>,
+    post_as_group: bool,
 ) -> Result<Value, String> {
     let mut params = HashMap::new();
     params.insert("owner_id".to_string(), target.owner_id.to_string());
@@ -518,7 +519,7 @@ async fn wall_post(
     if let Some(attachments) = attachments {
         params.insert("attachments".to_string(), attachments.to_string());
     }
-    if target.is_group {
+    if target.is_group && post_as_group {
         params.insert("from_group".to_string(), "1".to_string());
     }
 
@@ -577,6 +578,44 @@ async fn group_membership_retry(
         Some(error) => Err(error),
         None => Ok(false),
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct GroupPermissions {
+    is_admin: bool,
+    is_member: Option<bool>,
+    can_post: Option<bool>,
+}
+
+async fn group_permissions(
+    client: &Client,
+    cfg: &Config,
+    token: &str,
+    group_id: i64,
+) -> Result<GroupPermissions, String> {
+    let mut params = HashMap::new();
+    params.insert("group_id".to_string(), group_id.to_string());
+    params.insert(
+        "fields".to_string(),
+        "is_admin,is_member,can_post".to_string(),
+    );
+    let response = vk_call(client, cfg, token, "groups.getById", params).await?;
+    let group = response.get(0).unwrap_or(&response);
+    Ok(GroupPermissions {
+        is_admin: group
+            .get("is_admin")
+            .and_then(|value| value.as_i64())
+            .unwrap_or(0)
+            == 1,
+        is_member: group
+            .get("is_member")
+            .and_then(|value| value.as_i64())
+            .map(|value| value == 1),
+        can_post: group
+            .get("can_post")
+            .and_then(|value| value.as_i64())
+            .map(|value| value == 1),
+    })
 }
 
 async fn request_browser_join(
@@ -705,14 +744,14 @@ async fn browser_join_and_confirm(
     match group_membership_retry(ctx.client, ctx.cfg, ctx.token, group_id, user_id).await {
         Ok(true) => Ok(true),
         Ok(false) => {
-            tracing::warn!(
+            tracing::info!(
                 group_id,
-                "browser page reports membership, but groups.isMember says no; continuing (public page or API lag)"
+                "browser page reports membership, but groups.isMember says no yet; continuing (VK lag or public page)"
             );
             Ok(true)
         }
         Err(error) => {
-            tracing::warn!(
+            tracing::info!(
                 group_id,
                 error = %error,
                 "could not verify membership via API after browser join; continuing"
@@ -806,6 +845,7 @@ pub async fn execute(
         "resolved VK target"
     );
 
+    let mut post_as_group = false;
     if target.is_group {
         let group_id = target.owner_id.abs();
         let group_url = format!("https://vk.com/club{group_id}");
@@ -827,7 +867,35 @@ pub async fn execute(
                 tokio::time::sleep(Duration::from_secs(seconds)).await;
             }
         }
-        tracing::info!(group_id, "group membership confirmed");
+        match group_permissions(client, cfg, token, group_id).await {
+            Ok(permissions) => {
+                tracing::info!(
+                    is_admin = permissions.is_admin,
+                    is_member = ?permissions.is_member,
+                    can_post = ?permissions.can_post,
+                    "VK community permissions"
+                );
+                post_as_group = permissions.is_admin;
+                if permissions.can_post == Some(false) {
+                    let message = format!(
+                        "account {} has no direct posting rights in community {group_id}; VK will place the post in suggested posts",
+                        machine.name
+                    );
+                    if cfg.group_post_require_permission {
+                        return Err(message);
+                    }
+                    tracing::warn!(group_id, "{}", message);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    group_id,
+                    error = %error,
+                    "failed to read VK community permissions; posting as user"
+                );
+            }
+        }
+        tracing::info!(group_id, post_as_group, "posting to VK community");
     }
 
     match &claim.content {
@@ -840,7 +908,16 @@ pub async fn execute(
             if let Some(video) = video {
                 let attachment =
                     upload_wall_video(state, client, cfg, token, &target, id, video).await?;
-                wall_post(client, cfg, token, &target, Some(text), Some(&attachment)).await
+                wall_post(
+                    client,
+                    cfg,
+                    token,
+                    &target,
+                    Some(text),
+                    Some(&attachment),
+                    post_as_group,
+                )
+                .await
             } else if let Some(image) = image {
                 let bytes = load_media(state, id).await?;
                 let attachment = upload_wall_photo(
@@ -853,9 +930,18 @@ pub async fn execute(
                     &image.mime,
                 )
                 .await?;
-                wall_post(client, cfg, token, &target, Some(text), Some(&attachment)).await
+                wall_post(
+                    client,
+                    cfg,
+                    token,
+                    &target,
+                    Some(text),
+                    Some(&attachment),
+                    post_as_group,
+                )
+                .await
             } else {
-                wall_post(client, cfg, token, &target, Some(text), None).await
+                wall_post(client, cfg, token, &target, Some(text), None, post_as_group).await
             }
         }
     }
