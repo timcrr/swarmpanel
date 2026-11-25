@@ -257,6 +257,14 @@ function authorizeUrl(account, sessionDomain) {
   }
 }
 
+function isTokenPageUrl(urlString) {
+  try {
+    return new URL(urlString).pathname.endsWith('/blank.html');
+  } catch {
+    return false;
+  }
+}
+
 function parseTokenUrl(urlString) {
   let url;
   try {
@@ -264,7 +272,7 @@ function parseTokenUrl(urlString) {
   } catch {
     return null;
   }
-  if (!url.href.includes('blank.html')) return null;
+  if (!isTokenPageUrl(urlString)) return null;
   const params = new URLSearchParams(url.hash.replace(/^#/, ''));
   const accessToken = params.get('access_token');
   if (!accessToken) return null;
@@ -393,7 +401,7 @@ async function clickConsent(page) {
   return false;
 }
 
-async function captureToken(page, { interactive, timeoutSecs }) {
+async function captureToken(page, { interactive, timeoutSecs, vkApiError }) {
   const cdp = await page.context().newCDPSession(page).catch(() => null);
 
   return new Promise((resolve, reject) => {
@@ -484,8 +492,10 @@ async function captureToken(page, { interactive, timeoutSecs }) {
       if (finished) return;
       try {
         const { pageUrl, href, cdpUrl } = await checkCurrentUrls();
-        const combined = `${pageUrl ?? ''} ${href ?? ''} ${cdpUrl ?? ''}`;
-        if (combined.includes('blank.html')) {
+        const onTokenPage = [pageUrl, href, cdpUrl].some(
+          (value) => value && isTokenPageUrl(value)
+        );
+        if (onTokenPage) {
           if (!blankSince) blankSince = Date.now();
           if (!announced) {
             log('token page detected; waiting for automatic capture (Ctrl+C only after this step)');
@@ -507,6 +517,18 @@ async function captureToken(page, { interactive, timeoutSecs }) {
               return fail(new Error('could not read access_token after 20s'));
             }
           }
+        }
+        if (
+          !interactive &&
+          vkApiError &&
+          vkApiError.count > 0 &&
+          Date.now() - startedAt > 8000
+        ) {
+          return fail(
+            new Error(
+              `VK auth API error (${vkApiError.lastText}); saved session is invalid — run login/set-token for this account`
+            )
+          );
         }
         if (interactive && lastConsentAt && Date.now() - lastConsentAt > 15000 && !blankSince) {
           return fail(new Error('could not read access_token after consent'));
@@ -689,6 +711,7 @@ async function runAccount(account, { interactive, machine, panelAuth, relogin = 
 
   try {
     const page = context.pages()[0] || (await context.newPage());
+    const vkApiError = { count: 0, lastText: '' };
     page.on('console', (message) => {
       if (message.type() !== 'error') return;
       const text = message.text();
@@ -700,6 +723,10 @@ async function runAccount(account, { interactive, machine, panelAuth, relogin = 
         text.includes('Failed to load resource')
       ) {
         return;
+      }
+      if (text.includes('api_error') || text.includes('Unknown method')) {
+        vkApiError.count += 1;
+        vkApiError.lastText = text;
       }
       log(`page console: ${text}`);
     });
@@ -764,7 +791,7 @@ async function runAccount(account, { interactive, machine, panelAuth, relogin = 
     const timeoutSecs = interactive ? LOGIN_TIMEOUT_SECS : REFRESH_TIMEOUT_SECS;
     let tokenInfo;
     try {
-      tokenInfo = await captureToken(page, { interactive: canPrompt, timeoutSecs });
+      tokenInfo = await captureToken(page, { interactive: canPrompt, timeoutSecs, vkApiError });
     } catch (error) {
       if (!canPrompt || !process.stdin.isTTY) throw error;
       log(`auto-capture failed: ${error.message}`);
