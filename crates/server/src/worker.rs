@@ -290,8 +290,11 @@ async fn run_cycle(
         client,
         &state.cfg,
         &token,
-        machine.id,
-        &machine.name,
+        crate::vk::ExecuteMachine {
+            id: machine.id,
+            name: &machine.name,
+            vk_user_id: machine.vk_user_id,
+        },
         &work,
     )
     .await

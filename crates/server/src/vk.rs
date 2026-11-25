@@ -46,6 +46,12 @@ pub struct Target {
     is_group: bool,
 }
 
+pub struct ExecuteMachine<'a> {
+    pub id: ObjectId,
+    pub name: &'a str,
+    pub vk_user_id: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ParsedTarget {
     Owner(i64),
@@ -549,6 +555,30 @@ async fn group_membership(
         == 1)
 }
 
+async fn group_membership_retry(
+    client: &Client,
+    cfg: &Config,
+    token: &str,
+    group_id: i64,
+    user_id: Option<i64>,
+) -> Result<bool, String> {
+    let mut last_error = None;
+    for attempt in 1..=5 {
+        match group_membership(client, cfg, token, group_id, user_id).await {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(error) => last_error = Some(error),
+        }
+        if attempt < 5 {
+            tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
+        }
+    }
+    match last_error {
+        Some(error) => Err(error),
+        None => Ok(false),
+    }
+}
+
 async fn request_browser_join(
     state: &AppState,
     cfg: &Config,
@@ -654,6 +684,7 @@ struct GroupJoinContext<'a> {
     token: &'a str,
     machine_id: ObjectId,
     machine_name: &'a str,
+    machine_vk_user_id: Option<i64>,
     group_url: &'a str,
 }
 
@@ -671,14 +702,23 @@ async fn browser_join_and_confirm(
         ctx.group_url,
     )
     .await?;
-    match group_membership(ctx.client, ctx.cfg, ctx.token, group_id, user_id).await {
+    match group_membership_retry(ctx.client, ctx.cfg, ctx.token, group_id, user_id).await {
         Ok(true) => Ok(true),
-        Ok(false) => Err(format!(
-            "browser join finished for community {group_id}, but VK reports not a member (request pending or restricted)"
-        )),
-        // The token may not have the groups scope; the browser itself confirmed
-        // the membership, so trust it.
-        Err(_) => Ok(true),
+        Ok(false) => {
+            tracing::warn!(
+                group_id,
+                "browser page reports membership, but groups.isMember says no; continuing (public page or API lag)"
+            );
+            Ok(true)
+        }
+        Err(error) => {
+            tracing::warn!(
+                group_id,
+                error = %error,
+                "could not verify membership via API after browser join; continuing"
+            );
+            Ok(true)
+        }
     }
 }
 
@@ -693,6 +733,21 @@ async fn ensure_group_membership(
         .and_then(|response| response.get(0).cloned())
         .and_then(|user| user.get("id").and_then(|value| value.as_i64()));
 
+    if let (Some(token_user_id), Some(machine_user_id)) = (user_id, ctx.machine_vk_user_id) {
+        if token_user_id != machine_user_id {
+            return Err(format!(
+                "token belongs to VK user {token_user_id}, but account {} is linked to VK user {machine_user_id}; replace the token or re-login",
+                ctx.machine_name
+            ));
+        }
+    }
+    tracing::info!(
+        machine = %ctx.machine_name,
+        token_user_id = ?user_id,
+        group_id,
+        "checking VK community membership"
+    );
+
     if let Ok(true) = group_membership(ctx.client, ctx.cfg, ctx.token, group_id, user_id).await {
         return Ok(false);
     }
@@ -703,7 +758,7 @@ async fn ensure_group_membership(
         Ok(_) => {
             tracing::info!(group_id, "joined VK community via API before posting");
             if let Ok(true) =
-                group_membership(ctx.client, ctx.cfg, ctx.token, group_id, user_id).await
+                group_membership_retry(ctx.client, ctx.cfg, ctx.token, group_id, user_id).await
             {
                 return Ok(true);
             }
@@ -741,8 +796,7 @@ pub async fn execute(
     client: &Client,
     cfg: &Config,
     token: &str,
-    machine_id: ObjectId,
-    machine_name: &str,
+    machine: ExecuteMachine<'_>,
     claim: &ClaimResponse,
 ) -> Result<Value, String> {
     let target = resolve_target(client, cfg, token, &claim.url).await?;
@@ -760,8 +814,9 @@ pub async fn execute(
             client,
             cfg,
             token,
-            machine_id,
-            machine_name,
+            machine_id: machine.id,
+            machine_name: machine.name,
+            machine_vk_user_id: machine.vk_user_id,
             group_url: &group_url,
         };
         let joined = ensure_group_membership(&ctx, &target).await?;
