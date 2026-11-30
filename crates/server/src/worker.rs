@@ -256,6 +256,7 @@ async fn run_cycle(
         machine_name: machine.name.clone(),
         daily_day: machine.daily_day.clone(),
         daily_completed: machine.daily_completed,
+        recent_content_ids: machine.recent_content_ids.clone(),
     };
 
     let Some(work) = claim::claim(state, &auth).await? else {

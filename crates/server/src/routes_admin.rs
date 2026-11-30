@@ -889,6 +889,7 @@ fn machine_view(machine: &Machine) -> Value {
         object.remove("token_expires_at");
         object.remove("daily_day");
         object.remove("daily_completed");
+        object.remove("recent_content_ids");
         object.insert("has_token".into(), Value::Bool(has_token));
         object.insert("token_expired".into(), Value::Bool(has_token && expired));
         object.insert(
@@ -957,6 +958,7 @@ pub async fn create_machine(
         last_seen_at: None,
         daily_day: None,
         daily_completed: 0,
+        recent_content_ids: Vec::new(),
         current_assignment_id: None,
         completed: 0,
         failed: 0,

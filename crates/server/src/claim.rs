@@ -20,6 +20,11 @@ fn now_millis() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+fn is_wall_closed_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("vk error 214") || lower.contains("access to the wall is closed")
+}
+
 fn preview(content: &Content) -> String {
     let text = content.text.clone().unwrap_or_default();
     if text.trim().is_empty() {
@@ -117,30 +122,20 @@ async fn release_link(
     Ok(())
 }
 
-/// Content is shared between accounts: it is never reserved or consumed. To
-/// avoid one account posting the same text over and over, prefer content this
-/// account has not used recently, then fall back to the least recently used
-/// item (the oldest entry in the newest-first history).
-async fn pick_content(state: &AppState, machine_id: ObjectId) -> anyhow::Result<Option<Content>> {
-    let recent: Vec<Assignment> = state
-        .assignments
-        .find(doc! {
-            "machine_id": machine_id,
-            "status": { "$in": ["completed", "in_progress"] },
-        })
-        .sort(doc! { "created_at": -1 })
-        .limit(50)
-        .await?
-        .try_collect()
-        .await?;
-    let recent_ids: Vec<ObjectId> = recent.iter().map(|item| item.content_id).collect();
-
+/// Content is shared between accounts: it is never reserved or consumed. Each
+/// machine keeps its own recent content IDs on the account document, so the
+/// rotation survives clearing assignment history. Prefer content this account
+/// has not used recently, then fall back to the least recently used item.
+async fn pick_content(
+    state: &AppState,
+    recent_ids: &[ObjectId],
+) -> anyhow::Result<Option<Content>> {
     if !recent_ids.is_empty() {
         let fresh = state
             .contents
             .find_one(doc! {
                 "status": "available",
-                "_id": { "$nin": recent_ids.clone() },
+                "_id": { "$nin": recent_ids.to_vec() },
             })
             .sort(doc! { "_id": 1 })
             .await?;
@@ -148,7 +143,7 @@ async fn pick_content(state: &AppState, machine_id: ObjectId) -> anyhow::Result<
             return Ok(fresh);
         }
 
-        for content_id in recent_ids.iter().rev() {
+        for content_id in recent_ids {
             let content = state
                 .contents
                 .find_one(doc! {
@@ -278,7 +273,7 @@ pub async fn claim(
         return Ok(None);
     };
 
-    let Some(content) = pick_content(state, machine.machine_id).await? else {
+    let Some(content) = pick_content(state, &machine.recent_content_ids).await? else {
         state
             .links
             .update_one(
@@ -324,6 +319,12 @@ pub async fn claim(
                     "status": "online",
                     "last_seen_at": now,
                     "current_assignment_id": assignment_id
+                },
+                "$push": {
+                    "recent_content_ids": {
+                        "$each": [content.id],
+                        "$slice": -50
+                    }
                 }
             },
         )
@@ -468,7 +469,7 @@ pub async fn fail(
         .assignments
         .update_one(
             doc! { "_id": assignment_id, "machine_id": machine_id, "status": "in_progress" },
-            doc! { "$set": { "status": "failed", "error": error, "finished_at": now.clone() } },
+            doc! { "$set": { "status": "failed", "error": &error, "finished_at": now.clone() } },
         )
         .await?;
 
@@ -476,16 +477,27 @@ pub async fn fail(
         return Ok(true);
     }
 
+    let wall_closed = is_wall_closed_error(&error);
     let failed_attempts = state
         .assignments
         .count_documents(doc! { "link_id": assignment.link_id, "status": "failed" })
         .await?;
-    let link_status = if retry && failed_attempts < 3 {
+    let link_status = if !wall_closed && retry && failed_attempts < 3 {
         "available"
     } else {
         "dead"
     };
     release_link(state, &assignment, link_status).await?;
+    if wall_closed {
+        state
+            .links
+            .delete_one(doc! { "_id": assignment.link_id })
+            .await?;
+        tracing::info!(
+            link = %assignment.link_url,
+            "deleted link: VK wall is closed (error 214)"
+        );
+    }
     state
         .machines
         .update_one(

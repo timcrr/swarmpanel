@@ -92,6 +92,11 @@ pub struct Machine {
     pub daily_day: Option<String>,
     #[serde(default)]
     pub daily_completed: i64,
+    /// Content IDs recently used by this machine (oldest first, capped at 50).
+    /// Kept on the account so clearing assignment history does not reset the
+    /// content rotation.
+    #[serde(default)]
+    pub recent_content_ids: Vec<ObjectId>,
     #[serde(default)]
     pub current_assignment_id: Option<ObjectId>,
     #[serde(default)]
