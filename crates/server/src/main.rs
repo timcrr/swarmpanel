@@ -43,6 +43,10 @@ fn router(state: SharedState) -> Router {
         )
         .route("/links/import", post(routes_admin::import_links))
         .route(
+            "/links/bulk-status",
+            post(routes_admin::set_all_link_status),
+        )
+        .route(
             "/links/{id}",
             delete(routes_admin::delete_link).patch(routes_admin::update_link),
         )

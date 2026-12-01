@@ -80,6 +80,53 @@ fn parse_id(raw: &str) -> Result<ObjectId, ApiError> {
     ObjectId::parse_str(raw).map_err(|_| bad("некорректный id"))
 }
 
+fn link_key(url: &str) -> &str {
+    let url = url.split(|c| c == '?' || c == '#').next().unwrap_or(url);
+    let path = match url.splitn(2, "://").nth(1) {
+        Some(rest) => match rest.find('/') {
+            Some(index) => &rest[index..],
+            None => return "",
+        },
+        None => url,
+    };
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or("")
+}
+
+fn escape_regex(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(
+            ch,
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
+        ) {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+async fn link_key_exists(
+    state: &SharedState,
+    key: &str,
+    exclude: Option<ObjectId>,
+) -> Result<bool, ApiError> {
+    if key.is_empty() {
+        return Ok(false);
+    }
+    let pattern = format!(r"(^|/){}/?([?#].*)?$", escape_regex(key));
+    let mut filter = doc! { "url": { "$regex": pattern } };
+    if let Some(id) = exclude {
+        filter.insert("_id", doc! { "$ne": id });
+    }
+    Ok(state
+        .links
+        .find_one(filter)
+        .await
+        .map_err(internal)?
+        .is_some())
+}
+
 fn token_expiry(state: &SharedState, expires_in: Option<i64>) -> Option<mongodb::bson::DateTime> {
     crate::tokens::expiry_from_secs(expires_in.unwrap_or(state.cfg.default_token_ttl_secs))
 }
@@ -175,6 +222,9 @@ pub async fn create_link(
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(bad("URL должен начинаться с http:// или https://"));
     }
+    if link_key_exists(&state, link_key(&url), None).await? {
+        return Err(conflict("такая ссылка уже существует"));
+    }
 
     let link = Link {
         id: ObjectId::new(),
@@ -205,6 +255,10 @@ pub async fn import_links(
     for raw in body.urls {
         let url = raw.trim().to_string();
         if url.is_empty() || (!url.starts_with("http://") && !url.starts_with("https://")) {
+            skipped += 1;
+            continue;
+        }
+        if link_key_exists(&state, link_key(&url), None).await? {
             skipped += 1;
             continue;
         }
@@ -272,6 +326,9 @@ pub async fn update_link(
     };
     if link.status == "reserved" {
         return Err(conflict("ссылка сейчас выдана аккаунту"));
+    }
+    if link_key_exists(&state, link_key(&url), Some(id)).await? {
+        return Err(conflict("такая ссылка уже существует"));
     }
 
     if let Err(error) = state
@@ -775,6 +832,42 @@ pub async fn set_link_status(
         .map_err(internal)?
         .ok_or_else(|| not_found("ссылка не найдена"))?;
     Ok(Json(to_json(&link)))
+}
+
+pub async fn set_all_link_status(
+    State(state): State<SharedState>,
+    Json(body): Json<SetStatus>,
+) -> Result<Json<Value>, ApiError> {
+    validate_manual_status(&body.status)?;
+
+    state
+        .assignments
+        .update_many(
+            doc! { "status": "in_progress" },
+            doc! { "$set": {
+                "status": "cancelled",
+                "finished_at": chrono::Utc::now().to_rfc3339()
+            } },
+        )
+        .await
+        .map_err(internal)?;
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let mut set = doc! { "status": &body.status };
+    let mut unset = doc! { "reserved_by": "", "reserved_at": "", "assignment_id": "" };
+    if body.status == "used" {
+        set.insert("used_at", now_ms);
+    } else {
+        unset.insert("used_at", "");
+    }
+
+    let result = state
+        .links
+        .update_many(doc! {}, doc! { "$set": set, "$unset": unset })
+        .await
+        .map_err(internal)?;
+
+    Ok(Json(json!({ "updated": result.modified_count })))
 }
 
 pub async fn set_content_status(

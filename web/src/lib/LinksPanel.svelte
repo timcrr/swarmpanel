@@ -66,6 +66,21 @@
     }
   }
 
+  async function setAllStatus(status: 'used' | 'available') {
+    const question =
+      status === 'used' ? 'Отметить все ссылки использованными?' : 'Освободить все ссылки?';
+    if (!confirm(question)) return;
+    busy = true;
+    try {
+      await api.setAllLinkStatus(status);
+      await load();
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+    } finally {
+      busy = false;
+    }
+  }
+
   async function edit(link: LinkItem) {
     const value = prompt('Изменить URL ссылки', link.url);
     if (value === null) return;
@@ -98,6 +113,17 @@
 
 <div class="card panel-card">
   <h2>Ссылки ({links.length})</h2>
+
+  {#if links.length > 0}
+    <div class="row" style="margin-top:12px">
+      <button class="btn secondary" on:click={() => setAllStatus('used')} disabled={busy}>
+        Использовать все
+      </button>
+      <button class="btn secondary" on:click={() => setAllStatus('available')} disabled={busy}>
+        Освободить все
+      </button>
+    </div>
+  {/if}
 
   {#if error}<div class="alert" style="margin-top:12px">{error}</div>{/if}
   {#if imported}<div class="muted" style="font-size:12px;margin-top:8px">{imported}</div>{/if}

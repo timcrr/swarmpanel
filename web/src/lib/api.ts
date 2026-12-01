@@ -210,6 +210,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ status })
     }),
+  setAllLinkStatus: (status: Status) =>
+    request<{ updated: number }>('/api/links/bulk-status', {
+      method: 'POST',
+      body: JSON.stringify({ status })
+    }),
   setContentStatus: (id: string, status: Status) =>
     request<ContentItem>(`/api/contents/${id}/status`, {
       method: 'POST',
