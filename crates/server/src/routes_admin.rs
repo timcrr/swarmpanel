@@ -20,12 +20,32 @@ use crate::auth;
 use crate::claim;
 use crate::error::{bad, conflict, internal, not_found, ApiError};
 use crate::json::to_json;
-use crate::models::{Assignment, Content, JoinRequest, Link, Machine, RevokedToken};
+use crate::models::{
+    Assignment, Content, JoinRequest, Link, LinkGroup, Machine, RevokedToken, DEFAULT_LINK_GROUP,
+};
 use crate::state::SharedState;
 
 #[derive(Debug, Deserialize)]
 pub struct CreateLink {
     url: String,
+    #[serde(default)]
+    group: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateLinkGroup {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateLinkGroup {
+    name: String,
+    active: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeleteLinkGroup {
+    name: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -55,6 +75,8 @@ pub struct UpdateMachineToken {
 #[derive(Debug, Deserialize)]
 pub struct UpdateLink {
     url: String,
+    #[serde(default)]
+    group: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -127,6 +149,33 @@ async fn link_key_exists(
         .is_some())
 }
 
+fn normalize_group(raw: Option<&str>) -> String {
+    let name = raw.unwrap_or("").trim();
+    if name.is_empty() {
+        DEFAULT_LINK_GROUP.to_string()
+    } else {
+        name.chars().take(120).collect()
+    }
+}
+
+async fn ensure_link_group(state: &SharedState, name: &str) -> Result<(), ApiError> {
+    state
+        .link_groups
+        .update_one(
+            doc! { "_id": name },
+            doc! {
+                "$setOnInsert": {
+                    "active": true,
+                    "created_at": chrono::Utc::now().to_rfc3339()
+                }
+            },
+        )
+        .upsert(true)
+        .await
+        .map_err(internal)?;
+    Ok(())
+}
+
 fn token_expiry(state: &SharedState, expires_in: Option<i64>) -> Option<mongodb::bson::DateTime> {
     crate::tokens::expiry_from_secs(expires_in.unwrap_or(state.cfg.default_token_ttl_secs))
 }
@@ -197,10 +246,13 @@ pub async fn list_links(
     State(state): State<SharedState>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
-    let filter = match query.get("status") {
+    let mut filter = match query.get("status") {
         Some(status) if !status.is_empty() => doc! { "status": status },
         _ => doc! {},
     };
+    if let Some(group) = query.get("group").filter(|value| !value.is_empty()) {
+        filter.insert("group", group);
+    }
     let links: Vec<Link> = state
         .links
         .find(filter)
@@ -226,9 +278,13 @@ pub async fn create_link(
         return Err(conflict("такая ссылка уже существует"));
     }
 
+    let group = normalize_group(body.group.as_deref());
+    ensure_link_group(&state, &group).await?;
+
     let link = Link {
         id: ObjectId::new(),
         url,
+        group,
         status: "available".to_string(),
         reserved_by: None,
         reserved_at: None,
@@ -250,6 +306,9 @@ pub async fn import_links(
     State(state): State<SharedState>,
     Json(body): Json<ImportUrlsRequest>,
 ) -> Result<Json<Value>, ApiError> {
+    let group = normalize_group(body.group.as_deref());
+    ensure_link_group(&state, &group).await?;
+
     let mut inserted = 0u64;
     let mut skipped = 0u64;
     for raw in body.urls {
@@ -265,6 +324,7 @@ pub async fn import_links(
         let link = Link {
             id: ObjectId::new(),
             url,
+            group: group.clone(),
             status: "available".to_string(),
             reserved_by: None,
             reserved_at: None,
@@ -331,9 +391,16 @@ pub async fn update_link(
         return Err(conflict("такая ссылка уже существует"));
     }
 
+    let mut set = doc! { "url": url };
+    if let Some(raw_group) = body.group.as_deref() {
+        let group = normalize_group(Some(raw_group));
+        ensure_link_group(&state, &group).await?;
+        set.insert("group", group);
+    }
+
     if let Err(error) = state
         .links
-        .update_one(doc! { "_id": id }, doc! { "$set": { "url": url } })
+        .update_one(doc! { "_id": id }, doc! { "$set": set })
         .await
     {
         if error.to_string().contains("11000") {
@@ -349,6 +416,221 @@ pub async fn update_link(
         .map_err(internal)?
         .ok_or_else(|| not_found("ссылка не найдена"))?;
     Ok(Json(to_json(&link)))
+}
+
+fn bson_i64(value: Option<&mongodb::bson::Bson>) -> i64 {
+    value
+        .and_then(|value| value.as_i64().or_else(|| value.as_i32().map(i64::from)))
+        .unwrap_or(0)
+}
+
+pub async fn list_link_groups(State(state): State<SharedState>) -> Result<Json<Value>, ApiError> {
+    let pipeline = vec![doc! {
+        "$group": {
+            "_id": "$group",
+            "total": { "$sum": 1 },
+            "available": { "$sum": { "$cond": [{ "$eq": ["$status", "available"] }, 1, 0] } },
+            "reserved": { "$sum": { "$cond": [{ "$eq": ["$status", "reserved"] }, 1, 0] } },
+            "used": { "$sum": { "$cond": [{ "$eq": ["$status", "used"] }, 1, 0] } },
+            "dead": { "$sum": { "$cond": [{ "$eq": ["$status", "dead"] }, 1, 0] } }
+        }
+    }];
+    let count_docs: Vec<mongodb::bson::Document> = state
+        .links
+        .aggregate(pipeline)
+        .await
+        .map_err(internal)?
+        .try_collect()
+        .await
+        .map_err(internal)?;
+    let mut counts: HashMap<String, (i64, i64, i64, i64, i64)> = HashMap::new();
+    for doc in count_docs {
+        let name = doc.get_str("_id").unwrap_or(DEFAULT_LINK_GROUP).to_string();
+        counts.insert(
+            name,
+            (
+                bson_i64(doc.get("total")),
+                bson_i64(doc.get("available")),
+                bson_i64(doc.get("reserved")),
+                bson_i64(doc.get("used")),
+                bson_i64(doc.get("dead")),
+            ),
+        );
+    }
+
+    let groups: Vec<LinkGroup> = state
+        .link_groups
+        .find(doc! {})
+        .sort(doc! { "_id": 1 })
+        .await
+        .map_err(internal)?
+        .try_collect()
+        .await
+        .map_err(internal)?;
+
+    let mut known = std::collections::HashSet::new();
+    let mut result = Vec::new();
+    for group in groups {
+        known.insert(group.name.clone());
+        let (total, available, reserved, used, dead) =
+            counts.remove(&group.name).unwrap_or_default();
+        result.push(json!({
+            "name": group.name,
+            "active": group.active,
+            "total": total,
+            "available": available,
+            "reserved": reserved,
+            "used": used,
+            "dead": dead,
+            "created_at": group.created_at
+        }));
+    }
+    for (name, (total, available, reserved, used, dead)) in counts {
+        if known.contains(&name) {
+            continue;
+        }
+        // Repair groups created before the collection existed.
+        ensure_link_group(&state, &name).await?;
+        result.push(json!({
+            "name": name,
+            "active": true,
+            "total": total,
+            "available": available,
+            "reserved": reserved,
+            "used": used,
+            "dead": dead,
+            "created_at": Value::Null
+        }));
+    }
+    result.sort_by(|a, b| {
+        a.get("name")
+            .and_then(Value::as_str)
+            .cmp(&b.get("name").and_then(Value::as_str))
+    });
+    Ok(Json(Value::Array(result)))
+}
+
+pub async fn create_link_group(
+    State(state): State<SharedState>,
+    Json(body): Json<CreateLinkGroup>,
+) -> Result<Json<Value>, ApiError> {
+    if body.name.trim().is_empty() {
+        return Err(bad("название группы не может быть пустым"));
+    }
+    let name = normalize_group(Some(&body.name));
+    ensure_link_group(&state, &name).await?;
+    let group = state
+        .link_groups
+        .find_one(doc! { "_id": &name })
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("группа не найдена"))?;
+    Ok(Json(json!({
+        "name": group.name,
+        "active": group.active,
+        "created_at": group.created_at
+    })))
+}
+
+pub async fn update_link_group(
+    State(state): State<SharedState>,
+    Json(body): Json<UpdateLinkGroup>,
+) -> Result<Json<Value>, ApiError> {
+    if body.name.trim().is_empty() {
+        return Err(bad("название группы не может быть пустым"));
+    }
+    let name = normalize_group(Some(&body.name));
+    let updated = state
+        .link_groups
+        .update_one(
+            doc! { "_id": &name },
+            doc! { "$set": { "active": body.active } },
+        )
+        .await
+        .map_err(internal)?;
+    if updated.matched_count == 0 {
+        return Err(not_found("группа не найдена"));
+    }
+    let group = state
+        .link_groups
+        .find_one(doc! { "_id": &name })
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("группа не найдена"))?;
+    Ok(Json(json!({
+        "name": group.name,
+        "active": group.active,
+        "created_at": group.created_at
+    })))
+}
+
+pub async fn delete_link_group(
+    State(state): State<SharedState>,
+    Json(body): Json<DeleteLinkGroup>,
+) -> Result<Json<Value>, ApiError> {
+    if body.name.trim().is_empty() {
+        return Err(bad("название группы не может быть пустым"));
+    }
+    let name = normalize_group(Some(&body.name));
+    let group = state
+        .link_groups
+        .find_one(doc! { "_id": &name })
+        .await
+        .map_err(internal)?;
+    let links: Vec<Link> = state
+        .links
+        .find(doc! { "group": &name })
+        .await
+        .map_err(internal)?
+        .try_collect()
+        .await
+        .map_err(internal)?;
+    if group.is_none() && links.is_empty() {
+        return Err(not_found("группа не найдена"));
+    }
+
+    for link in &links {
+        if link.status != "reserved" {
+            continue;
+        }
+        if let Some(assignment_id) = link.assignment_id {
+            state
+                .assignments
+                .update_one(
+                    doc! { "_id": assignment_id, "status": "in_progress" },
+                    doc! { "$set": {
+                        "status": "cancelled",
+                        "finished_at": chrono::Utc::now().to_rfc3339()
+                    } },
+                )
+                .await
+                .map_err(internal)?;
+            state
+                .machines
+                .update_one(
+                    doc! { "current_assignment_id": assignment_id },
+                    doc! { "$unset": { "current_assignment_id": "" } },
+                )
+                .await
+                .map_err(internal)?;
+        }
+    }
+
+    let deleted = state
+        .links
+        .delete_many(doc! { "group": &name })
+        .await
+        .map_err(internal)?;
+    state
+        .link_groups
+        .delete_one(doc! { "_id": &name })
+        .await
+        .map_err(internal)?;
+
+    Ok(Json(json!({
+        "name": name,
+        "deleted_links": deleted.deleted_count
+    })))
 }
 
 pub async fn list_contents(State(state): State<SharedState>) -> Result<Json<Value>, ApiError> {
@@ -1257,9 +1539,26 @@ pub async fn delete_assignment(
 }
 
 pub async fn stats(State(state): State<SharedState>) -> Result<Json<Value>, ApiError> {
+    let groups: Vec<LinkGroup> = state
+        .link_groups
+        .find(doc! {})
+        .await
+        .map_err(internal)?
+        .try_collect()
+        .await
+        .map_err(internal)?;
+    let active_groups: Vec<String> = groups
+        .iter()
+        .filter(|group| group.active)
+        .map(|group| group.name.clone())
+        .collect();
+    let mut available_filter = doc! { "status": "available" };
+    if !groups.is_empty() {
+        available_filter.insert("group", doc! { "$in": active_groups });
+    }
     let links_available = state
         .links
-        .count_documents(doc! { "status": "available" })
+        .count_documents(available_filter)
         .await
         .map_err(internal)?;
     let links_reserved = state

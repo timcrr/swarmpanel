@@ -6,11 +6,15 @@ use std::sync::{
 use mongodb::{bson::doc, Database};
 
 use crate::config::Config;
-use crate::models::{Assignment, Content, JoinRequest, Link, Machine, RevokedToken, Settings};
+use crate::models::{
+    Assignment, Content, JoinRequest, Link, LinkGroup, Machine, RevokedToken, Settings,
+    DEFAULT_LINK_GROUP,
+};
 
 pub struct AppState {
     pub cfg: Config,
     pub links: mongodb::Collection<Link>,
+    pub link_groups: mongodb::Collection<LinkGroup>,
     pub contents: mongodb::Collection<Content>,
     pub machines: mongodb::Collection<Machine>,
     pub assignments: mongodb::Collection<Assignment>,
@@ -29,6 +33,7 @@ impl AppState {
     pub fn new(cfg: Config, db: Database) -> Self {
         Self {
             links: db.collection("links"),
+            link_groups: db.collection("link_groups"),
             contents: db.collection("contents"),
             machines: db.collection("machines"),
             assignments: db.collection("assignments"),
@@ -58,6 +63,37 @@ pub async fn init_indexes(state: &AppState) -> anyhow::Result<()> {
     state
         .links
         .create_index(IndexModel::builder().keys(doc! { "status": 1 }).build())
+        .await?;
+    state
+        .links
+        .create_index(IndexModel::builder().keys(doc! { "group": 1 }).build())
+        .await?;
+    state
+        .link_groups
+        .create_index(IndexModel::builder().keys(doc! { "active": 1 }).build())
+        .await?;
+
+    // Existing links predate link groups: put them into the default group and
+    // make sure that group exists and is enabled.
+    state
+        .links
+        .update_many(
+            doc! { "group": { "$exists": false } },
+            doc! { "$set": { "group": DEFAULT_LINK_GROUP } },
+        )
+        .await?;
+    state
+        .link_groups
+        .update_one(
+            doc! { "_id": DEFAULT_LINK_GROUP },
+            doc! {
+                "$setOnInsert": {
+                    "active": true,
+                    "created_at": chrono::Utc::now().to_rfc3339()
+                }
+            },
+        )
+        .upsert(true)
         .await?;
 
     state

@@ -1,11 +1,19 @@
 use mongodb::bson::oid::ObjectId;
 use serde::{Deserialize, Serialize};
 
+pub const DEFAULT_LINK_GROUP: &str = "Основная";
+
+fn default_link_group() -> String {
+    DEFAULT_LINK_GROUP.to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Link {
     #[serde(rename = "_id")]
     pub id: ObjectId,
     pub url: String,
+    #[serde(default = "default_link_group")]
+    pub group: String,
     pub status: String,
     #[serde(default)]
     pub reserved_by: Option<ObjectId>,
@@ -15,6 +23,14 @@ pub struct Link {
     pub assignment_id: Option<ObjectId>,
     #[serde(default)]
     pub used_at: Option<i64>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkGroup {
+    #[serde(rename = "_id")]
+    pub name: String,
+    pub active: bool,
     pub created_at: String,
 }
 

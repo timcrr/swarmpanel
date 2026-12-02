@@ -57,6 +57,8 @@ pub struct FailRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportUrlsRequest {
     pub urls: Vec<String>,
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

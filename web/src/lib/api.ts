@@ -81,8 +81,20 @@ export type Status =
 export interface LinkItem {
   _id: string;
   url: string;
+  group: string;
   status: Status;
   created_at: string;
+}
+
+export interface LinkGroup {
+  name: string;
+  active: boolean;
+  total: number;
+  available: number;
+  reserved: number;
+  used: number;
+  dead: number;
+  created_at?: string | null;
 }
 
 export interface ContentItem {
@@ -161,18 +173,38 @@ export const api = {
   logs: (after: number, limit = 300) =>
     request<{ entries: LogEntry[] }>(`/api/logs?after=${after}&limit=${limit}`),
 
-  links: () => request<LinkItem[]>('/api/links'),
-  addLink: (url: string) =>
-    request<LinkItem>('/api/links', { method: 'POST', body: JSON.stringify({ url }) }),
-  importLinks: (urls: string[]) =>
+  links: (group?: string) =>
+    request<LinkItem[]>(`/api/links${group ? `?group=${encodeURIComponent(group)}` : ''}`),
+  linkGroups: () => request<LinkGroup[]>('/api/link-groups'),
+  createLinkGroup: (name: string) =>
+    request<LinkGroup>('/api/link-groups', {
+      method: 'POST',
+      body: JSON.stringify({ name })
+    }),
+  setLinkGroupActive: (name: string, active: boolean) =>
+    request<LinkGroup>('/api/link-groups', {
+      method: 'PATCH',
+      body: JSON.stringify({ name, active })
+    }),
+  deleteLinkGroup: (name: string) =>
+    request<{ name: string; deleted_links: number }>('/api/link-groups', {
+      method: 'DELETE',
+      body: JSON.stringify({ name })
+    }),
+  addLink: (url: string, group?: string) =>
+    request<LinkItem>('/api/links', {
+      method: 'POST',
+      body: JSON.stringify({ url, ...(group ? { group } : {}) })
+    }),
+  importLinks: (urls: string[], group?: string) =>
     request<{ inserted: number; skipped: number }>('/api/links/import', {
       method: 'POST',
-      body: JSON.stringify({ urls })
+      body: JSON.stringify({ urls, ...(group ? { group } : {}) })
     }),
-  updateLink: (id: string, url: string) =>
+  updateLink: (id: string, url: string, group?: string) =>
     request<LinkItem>(`/api/links/${id}`, {
       method: 'PATCH',
-      body: JSON.stringify({ url })
+      body: JSON.stringify({ url, ...(group ? { group } : {}) })
     }),
   deleteLink: (id: string) => request<null>(`/api/links/${id}`, { method: 'DELETE' }),
 

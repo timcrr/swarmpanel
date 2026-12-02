@@ -47,6 +47,13 @@ fn router(state: SharedState) -> Router {
             post(routes_admin::set_all_link_status),
         )
         .route(
+            "/link-groups",
+            get(routes_admin::list_link_groups)
+                .post(routes_admin::create_link_group)
+                .patch(routes_admin::update_link_group)
+                .delete(routes_admin::delete_link_group),
+        )
+        .route(
             "/links/{id}",
             delete(routes_admin::delete_link).patch(routes_admin::update_link),
         )

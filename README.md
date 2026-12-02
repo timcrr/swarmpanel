@@ -225,8 +225,15 @@ db.createUser({
 ## 5. Модель данных (MongoDB)
 
 ### `links`
-`{ _id, url, status, reserved_by, reserved_at, assignment_id, used_at, created_at }`
+`{ _id, url, group, status, reserved_by, reserved_at, assignment_id, used_at, created_at }`
 Статусы: `available | reserved | used | dead`; уникальный `url`.
+`group` — название группы ссылок (legacy-записи мигрируют в `Основная`).
+
+### `link_groups`
+`{ _id: <название>, active, created_at }`
+- `active=true` — группу использует claim/воркер; `false` — ссылки группы не выдаются.
+- Группа создаётся автоматически при добавлении/импорте ссылок; пустые группы можно создавать через API.
+- Если ссылка не попала ни в одну активную группу — она не будет опубликована.
 
 ### `contents`
 `{ _id, kind, text?, filename?, mime?, storage_path?, hash, status, reserved_by, reserved_at, assignment_id, used_at, created_at }`
@@ -270,7 +277,7 @@ POST /api/agent/claim (или напрямую из серверного вор�
   ├─ истекшие линки этого аккаунта -> expire
   ├─ in_flight >= MAX_IN_FLIGHT_PER_MACHINE -> 204
   ├─ daily_completed + in_flight >= DAILY_POST_LIMIT -> 204
-  ├─ атомарно резервируется одна available-ссылка
+  ├─ атомарно резервируется одна available-ссылка из активной группы
   ├─ выбирается общий контент (не резервируется)
   ├─ если контента нет -> ссылка освобождается, 204
   ├─ insert assignment (lease_expires_at)
@@ -401,7 +408,7 @@ Refresher — sidecar на Node/Playwright, хранит браузерные п
 - **Обзор** — статистика пулов, аккаунты online/offline, старт/стоп воркера, последние задания, колонка «Пост» (ссылка на VK), экспорт CSV (последние 500 заданий), «Очистить историю» (удаляет завершённые задания; посты в VK остаются), переход в «Запуски».
 - **VK аккаунты** — добавление/замена токена (срок жизни в часах; 0 = бессрочно), статус, `сегодня X/20`, дата истечения.
 - **Запуски** — живой in-memory лог (INFO/WARN/ERROR, последние 1000 записей, обновление 2 с), старт/стоп, фильтр «только ошибки».
-- **Ссылки / Контент** — пулы; контент: текст необязателен, фото/видео, `Исключить`/`Вернуть в пул`.
+- **Ссылки / Контент** — пулы; ссылки делятся на группы: группа указывается при добавлении/импорте, чекбоксы групп включают/выключают их для воркера, кнопка `×` удаляет группу вместе со всеми её ссылками; контент: текст необязателен, фото/видео, `Исключить`/`Вернуть в пул`.
 - **Настройки** — `RESET_AFTER_SECS` (только для ссылок).
 
 Логи на странице «Запуски» **не persist**: при пересоздании контейнера буфер очищается. Полный stdout — в `docker compose logs`.
@@ -423,9 +430,10 @@ Refresher — sidecar на Node/Playwright, хранит браузерные п
 | Метод | Путь |
 |---|---|
 | GET | `/api/me` |
-| GET/POST | `/api/links` |
-| POST | `/api/links/import` |
+| GET/POST | `/api/links` (POST принимает `group`) |
+| POST | `/api/links/import` (принимает `group`) |
 | POST | `/api/links/bulk-status` |
+| GET/POST/PATCH/DELETE | `/api/link-groups` (список, создание, `{ name, active }`, удаление группы со ссылками) |
 | PATCH/DELETE | `/api/links/{id}` |
 | POST | `/api/links/{id}/status` |
 | GET/POST | `/api/contents` |
@@ -478,6 +486,29 @@ curl -X POST http://localhost:8080/api/machines \
 
 ### Обновить токен
 UI «Заменить токен» или `POST /api/machines/{id}/rotate` с `{access_token, expires_in, vk_user_id?, screen_name?}`. После ротации статус `offline`, воркер подхватит на следующем цикле.
+
+### Добавить ссылки в группу
+UI → Ссылки: укажите группу в поле рядом с URL (или в Bulk), затем отметьте нужные группы чекбоксами — только они будут использоваться воркером. Через API:
+```bash
+curl -X POST http://localhost:8080/api/links/import \
+  -H "Authorization: Bearer $ADMIN_JWT" \
+  -H 'content-type: application/json' \
+  -d '{"group":"Москва","urls":["https://vk.com/club1","https://vk.com/club2"]}'
+```
+Включить/выключить группу:
+```bash
+curl -X PATCH http://localhost:8080/api/link-groups \
+  -H "Authorization: Bearer $ADMIN_JWT" \
+  -H 'content-type: application/json' \
+  -d '{"name":"Москва","active":false}'
+```
+Удалить группу и все её ссылки:
+```bash
+curl -X DELETE http://localhost:8080/api/link-groups \
+  -H "Authorization: Bearer $ADMIN_JWT" \
+  -H 'content-type: application/json' \
+  -d '{"name":"Москва"}'
+```
 
 ### Очистить CSV/историю
 Обзор → «Очистить историю» (`DELETE /api/assignments`) удаляет `completed|failed|expired|cancelled`; in-progress не трогает. Ежедневный лимит и ротация контента при этом сохраняются. Одиночное удаление — `DELETE /api/assignments/{id}`.

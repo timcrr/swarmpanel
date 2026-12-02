@@ -9,7 +9,7 @@ use mongodb::{
 use swarm_shared::{ClaimResponse, ContentPayload, ImageAttachment, VideoAttachment};
 
 use crate::auth::MachineAuth;
-use crate::models::{Assignment, Content, Machine};
+use crate::models::{Assignment, Content, LinkGroup, Machine};
 use crate::state::{AppState, SharedState};
 
 fn now_string() -> String {
@@ -252,10 +252,21 @@ pub async fn claim(
     let assignment_id = ObjectId::new();
     let now = now_string();
 
+    let groups: Vec<LinkGroup> = state.link_groups.find(doc! {}).await?.try_collect().await?;
+    let active_groups: Vec<String> = groups
+        .iter()
+        .filter(|group| group.active)
+        .map(|group| group.name.clone())
+        .collect();
+    let mut link_filter = doc! { "status": "available" };
+    if !groups.is_empty() {
+        link_filter.insert("group", doc! { "$in": active_groups });
+    }
+
     let link = state
         .links
         .find_one_and_update(
-            doc! { "status": "available" },
+            link_filter,
             doc! {
                 "$set": {
                     "status": "reserved",

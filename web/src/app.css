@@ -415,6 +415,72 @@ tr:last-child td {
   border-color: rgba(248, 81, 73, 0.45);
 }
 
+.group-box {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.group-head .muted {
+  font-size: 12px;
+}
+
+.group-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.group-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  max-width: 100%;
+}
+
+.group-item input {
+  width: auto;
+  margin: 0;
+}
+
+.group-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  color: inherit;
+  font-size: inherit;
+  cursor: pointer;
+}
+
+.group-item .truncate {
+  max-width: 150px;
+}
+
+.group-delete {
+  padding: 2px 7px;
+  line-height: 1.2;
+}
+
 .alert {
   border: 1px solid var(--danger);
   color: var(--danger);
