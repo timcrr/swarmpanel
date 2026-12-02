@@ -310,24 +310,34 @@ pub async fn claim(
         return Err(insert_error.into());
     }
 
+    let recent_content_ids = doc! {
+        "$slice": [
+            {
+                "$concatArrays": [
+                    {
+                        "$filter": {
+                            "input": { "$ifNull": ["$recent_content_ids", []] },
+                            "as": "content_id",
+                            "cond": { "$ne": ["$$content_id", content.id] }
+                        }
+                    },
+                    [content.id]
+                ]
+            },
+            -50
+        ]
+    };
+    let machine_update = vec![doc! {
+        "$set": {
+            "status": "online",
+            "last_seen_at": now,
+            "current_assignment_id": assignment_id,
+            "recent_content_ids": recent_content_ids
+        }
+    }];
     state
         .machines
-        .update_one(
-            doc! { "_id": machine.machine_id },
-            doc! {
-                "$set": {
-                    "status": "online",
-                    "last_seen_at": now,
-                    "current_assignment_id": assignment_id
-                },
-                "$push": {
-                    "recent_content_ids": {
-                        "$each": [content.id],
-                        "$slice": -50
-                    }
-                }
-            },
-        )
+        .update_one(doc! { "_id": machine.machine_id }, machine_update)
         .await?;
 
     Ok(Some(claim_payload(&assignment, &content)))

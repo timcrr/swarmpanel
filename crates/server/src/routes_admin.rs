@@ -81,8 +81,8 @@ fn parse_id(raw: &str) -> Result<ObjectId, ApiError> {
 }
 
 fn link_key(url: &str) -> &str {
-    let url = url.split(|c| c == '?' || c == '#').next().unwrap_or(url);
-    let path = match url.splitn(2, "://").nth(1) {
+    let url = url.split(['?', '#']).next().unwrap_or(url);
+    let path = match url.split_once("://").map(|(_, rest)| rest) {
         Some(rest) => match rest.find('/') {
             Some(index) => &rest[index..],
             None => return "",
