@@ -7,9 +7,6 @@ target/
 .env.*
 !.env.example
 
-# README is kept local in this repo
-README.md
-
 # macOS / Windows
 .DS_Store
 Thumbs.db
