@@ -80,6 +80,8 @@ services:
     build:
       context: refresher
     restart: unless-stopped
+    ports:
+      - "${REFRESHER_NOVNC_BIND:-127.0.0.1}:${REFRESHER_NOVNC_PORT:-6080}:6080"
     environment:
       PANEL_URL: http://server:8080
       PANEL_USERNAME: ${ADMIN_USERNAME:-admin}
@@ -88,6 +90,11 @@ services:
       ACCOUNTS_LIST: /config/accounts.txt
       PROFILES_DIR: /profiles
       HEADLESS: "true"
+      ENABLE_VNC: ${REFRESHER_ENABLE_VNC:-false}
+      NOVNC_PORT: "6080"
+      VNC_PORT: "5900"
+      VNC_PASSWORD: ${REFRESHER_VNC_PASSWORD:-}
+      VNC_GEOMETRY: ${REFRESHER_VNC_GEOMETRY:-1280x900x24}
       REFRESH_INTERVAL_SECS: ${REFRESH_INTERVAL_SECS:-3600}
       REFRESH_BEFORE_SECS: ${REFRESH_BEFORE_SECS:-21600}
       INITIAL_DELAY_SECS: ${REFRESHER_INITIAL_DELAY_SECS:-30}

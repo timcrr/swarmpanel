@@ -201,6 +201,10 @@ db.createUser({
 | `BROWSER_CHANNEL` | — | `chrome`, `msedge` и т.п. |
 | `CHROMIUM_ARGS` | — | Доп. аргументы Chromium |
 | `NO_SANDBOX` | `false` | `--no-sandbox` |
+| `REFRESHER_ENABLE_VNC` | `false` | Поднять Xvfb + noVNC в контейнере refresher |
+| `REFRESHER_NOVNC_BIND` / `REFRESHER_NOVNC_PORT` | `127.0.0.1` / `6080` | Адрес/порт noVNC |
+| `REFRESHER_VNC_PASSWORD` | — | Пароль VNC; пусто — без пароля (только localhost/SSH) |
+| `REFRESHER_VNC_GEOMETRY` | `1280x900x24` | Разрешение Xvfb |
 | `PANEL_URL` | `http://localhost:8080` | Адрес панели |
 | `PANEL_USERNAME` / `PANEL_PASSWORD` | `ADMIN_*` | Логин refresher в панель |
 | `PANEL_TOKEN` | — | Готовый админ-JWT (альтернатива логину) |
@@ -373,6 +377,39 @@ Refresher — sidecar на Node/Playwright, хранит браузерные п
    ```bash
    node src/main.js status
    ```
+
+### Вход без GUI (Xvfb + noVNC)
+
+Docker-образ refresher содержит `Xvfb`, `x11vnc` и `noVNC`. Для входа без физического монитора:
+
+```bash
+docker compose --profile refresher up -d --build
+./refresher/vnc-login.sh goboblin
+```
+
+Откройте `http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale`. Если refresher на удалённом хосте:
+
+```bash
+ssh -L 6080:127.0.0.1:6080 <user>@<host>
+# затем открыть http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale
+```
+
+Скрипт останавливает refresher-daemon (чтобы не было двух браузеров на один профиль), запускает одноразовый контейнер с `ENABLE_VNC=true` и `HEADLESS=false`, а после входа напоминает поднять daemon обратно. Внутри схема: `Xvfb :99` → `x11vnc :5900` → `websockify/noVNC :6080`.
+
+- Порт по умолчанию слушает только `127.0.0.1` (`REFRESHER_NOVNC_BIND`).
+- Для доступа снаружи поставьте `REFRESHER_NOVNC_BIND=0.0.0.0` и обязательно `REFRESHER_VNC_PASSWORD`.
+- Переменные: `REFRESHER_ENABLE_VNC`, `REFRESHER_NOVNC_PORT`, `REFRESHER_VNC_PASSWORD`, `REFRESHER_VNC_GEOMETRY`.
+
+На Linux-хосте без Docker:
+
+```bash
+sudo apt install xvfb x11-utils x11vnc novnc websockify
+Xvfb :99 -screen 0 1280x900x24 -ac &
+DISPLAY=:99 x11vnc -localhost -forever -shared -rfbport 5900 &
+websockify --web=/usr/share/novnc 6080 127.0.0.1:5900 &
+cd refresher
+DISPLAY=:99 HEADLESS=false node src/main.js login goboblin
+```
 
 ### Команды
 
