@@ -22,6 +22,7 @@ use crate::error::{bad, conflict, internal, not_found, ApiError};
 use crate::json::to_json;
 use crate::models::{
     Assignment, Content, JoinRequest, Link, LinkGroup, Machine, RevokedToken, DEFAULT_LINK_GROUP,
+    DEFAULT_LINK_KIND,
 };
 use crate::state::SharedState;
 
@@ -30,6 +31,8 @@ pub struct CreateLink {
     url: String,
     #[serde(default)]
     group: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -77,6 +80,13 @@ pub struct UpdateLink {
     url: String,
     #[serde(default)]
     group: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetWorkerMode {
+    mode: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -131,13 +141,14 @@ fn escape_regex(value: &str) -> String {
 async fn link_key_exists(
     state: &SharedState,
     key: &str,
+    kind: &str,
     exclude: Option<ObjectId>,
 ) -> Result<bool, ApiError> {
     if key.is_empty() {
         return Ok(false);
     }
     let pattern = format!(r"(^|/){}/?([?#].*)?$", escape_regex(key));
-    let mut filter = doc! { "url": { "$regex": pattern } };
+    let mut filter = doc! { "url": { "$regex": pattern }, "kind": kind };
     if let Some(id) = exclude {
         filter.insert("_id", doc! { "$ne": id });
     }
@@ -155,6 +166,14 @@ fn normalize_group(raw: Option<&str>) -> String {
         DEFAULT_LINK_GROUP.to_string()
     } else {
         name.chars().take(120).collect()
+    }
+}
+
+fn normalize_kind(raw: Option<&str>) -> Result<String, ApiError> {
+    match raw.unwrap_or("").trim().to_ascii_lowercase().as_str() {
+        "" | "post" | "posts" => Ok(DEFAULT_LINK_KIND.to_string()),
+        "comment" | "comments" => Ok("comment".to_string()),
+        _ => Err(bad("пул ссылки должен быть post или comment")),
     }
 }
 
@@ -253,6 +272,9 @@ pub async fn list_links(
     if let Some(group) = query.get("group").filter(|value| !value.is_empty()) {
         filter.insert("group", group);
     }
+    if let Some(kind) = query.get("kind").filter(|value| !value.is_empty()) {
+        filter.insert("kind", kind);
+    }
     let links: Vec<Link> = state
         .links
         .find(filter)
@@ -274,8 +296,9 @@ pub async fn create_link(
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(bad("URL должен начинаться с http:// или https://"));
     }
-    if link_key_exists(&state, link_key(&url), None).await? {
-        return Err(conflict("такая ссылка уже существует"));
+    let kind = normalize_kind(body.kind.as_deref())?;
+    if link_key_exists(&state, link_key(&url), &kind, None).await? {
+        return Err(conflict("такая ссылка уже существует в этом пуле"));
     }
 
     let group = normalize_group(body.group.as_deref());
@@ -285,6 +308,7 @@ pub async fn create_link(
         id: ObjectId::new(),
         url,
         group,
+        kind,
         status: "available".to_string(),
         reserved_by: None,
         reserved_at: None,
@@ -308,6 +332,7 @@ pub async fn import_links(
 ) -> Result<Json<Value>, ApiError> {
     let group = normalize_group(body.group.as_deref());
     ensure_link_group(&state, &group).await?;
+    let kind = normalize_kind(body.kind.as_deref())?;
 
     let mut inserted = 0u64;
     let mut skipped = 0u64;
@@ -317,7 +342,7 @@ pub async fn import_links(
             skipped += 1;
             continue;
         }
-        if link_key_exists(&state, link_key(&url), None).await? {
+        if link_key_exists(&state, link_key(&url), &kind, None).await? {
             skipped += 1;
             continue;
         }
@@ -325,6 +350,7 @@ pub async fn import_links(
             id: ObjectId::new(),
             url,
             group: group.clone(),
+            kind: kind.clone(),
             status: "available".to_string(),
             reserved_by: None,
             reserved_at: None,
@@ -387,11 +413,15 @@ pub async fn update_link(
     if link.status == "reserved" {
         return Err(conflict("ссылка сейчас выдана аккаунту"));
     }
-    if link_key_exists(&state, link_key(&url), Some(id)).await? {
-        return Err(conflict("такая ссылка уже существует"));
+    let kind = match body.kind.as_deref() {
+        Some(raw) => normalize_kind(Some(raw))?,
+        None => link.kind.clone(),
+    };
+    if link_key_exists(&state, link_key(&url), &kind, Some(id)).await? {
+        return Err(conflict("такая ссылка уже существует в этом пуле"));
     }
 
-    let mut set = doc! { "url": url };
+    let mut set = doc! { "url": url, "kind": kind };
     if let Some(raw_group) = body.group.as_deref() {
         let group = normalize_group(Some(raw_group));
         ensure_link_group(&state, &group).await?;
@@ -424,6 +454,19 @@ fn bson_i64(value: Option<&mongodb::bson::Bson>) -> i64 {
         .unwrap_or(0)
 }
 
+#[derive(Default)]
+struct GroupCounts {
+    total: i64,
+    available: i64,
+    reserved: i64,
+    used: i64,
+    dead: i64,
+    post_total: i64,
+    post_available: i64,
+    comment_total: i64,
+    comment_available: i64,
+}
+
 pub async fn list_link_groups(State(state): State<SharedState>) -> Result<Json<Value>, ApiError> {
     let pipeline = vec![doc! {
         "$group": {
@@ -432,7 +475,17 @@ pub async fn list_link_groups(State(state): State<SharedState>) -> Result<Json<V
             "available": { "$sum": { "$cond": [{ "$eq": ["$status", "available"] }, 1, 0] } },
             "reserved": { "$sum": { "$cond": [{ "$eq": ["$status", "reserved"] }, 1, 0] } },
             "used": { "$sum": { "$cond": [{ "$eq": ["$status", "used"] }, 1, 0] } },
-            "dead": { "$sum": { "$cond": [{ "$eq": ["$status", "dead"] }, 1, 0] } }
+            "dead": { "$sum": { "$cond": [{ "$eq": ["$status", "dead"] }, 1, 0] } },
+            "post_total": { "$sum": { "$cond": [{ "$eq": ["$kind", "post"] }, 1, 0] } },
+            "post_available": { "$sum": { "$cond": [{ "$and": [
+                { "$eq": ["$kind", "post"] },
+                { "$eq": ["$status", "available"] }
+            ] }, 1, 0] } },
+            "comment_total": { "$sum": { "$cond": [{ "$eq": ["$kind", "comment"] }, 1, 0] } },
+            "comment_available": { "$sum": { "$cond": [{ "$and": [
+                { "$eq": ["$kind", "comment"] },
+                { "$eq": ["$status", "available"] }
+            ] }, 1, 0] } }
         }
     }];
     let count_docs: Vec<mongodb::bson::Document> = state
@@ -443,18 +496,22 @@ pub async fn list_link_groups(State(state): State<SharedState>) -> Result<Json<V
         .try_collect()
         .await
         .map_err(internal)?;
-    let mut counts: HashMap<String, (i64, i64, i64, i64, i64)> = HashMap::new();
+    let mut counts: HashMap<String, GroupCounts> = HashMap::new();
     for doc in count_docs {
         let name = doc.get_str("_id").unwrap_or(DEFAULT_LINK_GROUP).to_string();
         counts.insert(
             name,
-            (
-                bson_i64(doc.get("total")),
-                bson_i64(doc.get("available")),
-                bson_i64(doc.get("reserved")),
-                bson_i64(doc.get("used")),
-                bson_i64(doc.get("dead")),
-            ),
+            GroupCounts {
+                total: bson_i64(doc.get("total")),
+                available: bson_i64(doc.get("available")),
+                reserved: bson_i64(doc.get("reserved")),
+                used: bson_i64(doc.get("used")),
+                dead: bson_i64(doc.get("dead")),
+                post_total: bson_i64(doc.get("post_total")),
+                post_available: bson_i64(doc.get("post_available")),
+                comment_total: bson_i64(doc.get("comment_total")),
+                comment_available: bson_i64(doc.get("comment_available")),
+            },
         );
     }
 
@@ -472,20 +529,23 @@ pub async fn list_link_groups(State(state): State<SharedState>) -> Result<Json<V
     let mut result = Vec::new();
     for group in groups {
         known.insert(group.name.clone());
-        let (total, available, reserved, used, dead) =
-            counts.remove(&group.name).unwrap_or_default();
+        let counts = counts.remove(&group.name).unwrap_or_default();
         result.push(json!({
             "name": group.name,
             "active": group.active,
-            "total": total,
-            "available": available,
-            "reserved": reserved,
-            "used": used,
-            "dead": dead,
+            "total": counts.total,
+            "available": counts.available,
+            "reserved": counts.reserved,
+            "used": counts.used,
+            "dead": counts.dead,
+            "post_total": counts.post_total,
+            "post_available": counts.post_available,
+            "comment_total": counts.comment_total,
+            "comment_available": counts.comment_available,
             "created_at": group.created_at
         }));
     }
-    for (name, (total, available, reserved, used, dead)) in counts {
+    for (name, counts) in counts {
         if known.contains(&name) {
             continue;
         }
@@ -494,11 +554,15 @@ pub async fn list_link_groups(State(state): State<SharedState>) -> Result<Json<V
         result.push(json!({
             "name": name,
             "active": true,
-            "total": total,
-            "available": available,
-            "reserved": reserved,
-            "used": used,
-            "dead": dead,
+            "total": counts.total,
+            "available": counts.available,
+            "reserved": counts.reserved,
+            "used": counts.used,
+            "dead": counts.dead,
+            "post_total": counts.post_total,
+            "post_available": counts.post_available,
+            "comment_total": counts.comment_total,
+            "comment_available": counts.comment_available,
             "created_at": Value::Null
         }));
     }
@@ -1201,7 +1265,26 @@ pub async fn get_settings(State(state): State<SharedState>) -> Json<Value> {
 }
 
 pub async fn get_worker(State(state): State<SharedState>) -> Json<Value> {
-    Json(json!({ "running": crate::settings::worker_running(&state) }))
+    Json(json!({
+        "running": crate::settings::worker_running(&state),
+        "mode": crate::settings::current_work_mode(&state)
+    }))
+}
+
+pub async fn set_worker_mode(
+    State(state): State<SharedState>,
+    Json(body): Json<SetWorkerMode>,
+) -> Result<Json<Value>, ApiError> {
+    if crate::settings::normalize_work_mode(&body.mode).is_none() {
+        return Err(bad("режим должен быть posts, comments или both"));
+    }
+    let mode = crate::settings::update_work_mode(&state, &body.mode)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({
+        "running": crate::settings::worker_running(&state),
+        "mode": mode
+    })))
 }
 
 pub async fn get_logs(Query(query): Query<HashMap<String, String>>) -> Json<Value> {
@@ -1555,6 +1638,15 @@ pub async fn stats(State(state): State<SharedState>) -> Result<Json<Value>, ApiE
     let mut available_filter = doc! { "status": "available" };
     if !groups.is_empty() {
         available_filter.insert("group", doc! { "$in": active_groups });
+    }
+    match crate::settings::current_work_mode(&state).as_str() {
+        "posts" => {
+            available_filter.insert("kind", DEFAULT_LINK_KIND);
+        }
+        "comments" => {
+            available_filter.insert("kind", "comment");
+        }
+        _ => {}
     }
     let links_available = state
         .links

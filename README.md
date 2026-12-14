@@ -8,7 +8,8 @@
 
 ## 0. Для агента: что нельзя ломать
 
-- **Ссылки эксклюзивны.** Одна `links`-запись выдаётся одному assignment. После успеха — `used`, после ошибки — `available`/`dead`, при VK 214 — удаляется.
+- **Ссылки эксклюзивны внутри пула.** Одна `links`-запись выдаётся одному assignment. После успеха — `used`, после ошибки — `available`/`dead`, при VK 214 — удаляется. `kind=post` и `kind=comment` — независимые пулы; один URL может быть в обоих.
+- **Режим работы общий.** `settings.work_mode` (`posts`/`comments`/`both`) определяет, ссылки какого пула выдаёт claim.
 - **Контент общий.** Контент никогда не резервируется и не «расходуется». Его могут брать все аккаунты одновременно.
 - **Ротация контента — на аккаунте.** Список `machines.recent_content_ids` (до 50, уникальный, старые→новые) обновляется во время `claim`, а не в assignment. Не переносите ротацию обратно в историю заданий: очистка истории не должна её сбрасывать.
 - **Дневной лимит — на аккаунте.** Счётчик `machines.daily_day` / `daily_completed` (день GMT+3). Не считайте лимит по assignments: историю можно очищать.
@@ -117,11 +118,11 @@ Rust, Node.js 20+, MongoDB (можно контейнером `docker compose up
    docker compose logs -f server
    ```
 3. Открыть панель и добавить:
-   - **Links** — страницы VK (`https://vk.ru/goboblin`, `https://vk.com/club123`);
+   - **Links** — страницы VK (`https://vk.ru/goboblin`, `https://vk.com/club123`) в пул `Посты` или `Комментарии`;
    - **Content** — текст и/или фото/видео;
    - **VK аккаунты** — access token (и при желании имя), срок жизни в часах.
-4. На **Обзоре** (или странице **Запуски**) нажать **Запустить**. Воркер начнёт публикации.
-5. Наблюдать за работой: **Запуски** — живой лог; **Обзор** — задания и ссылки на посты.
+4. На **Обзоре** выбрать режим (`Только посты` / `Только комментарии` / `Посты и комментарии`) и нажать **Запустить**.
+5. Наблюдать за работой: **Запуски** — живой лог; **Обзор** — задания и ссылки на посты/комментарии.
 
 ### MongoDB
 
@@ -229,15 +230,18 @@ db.createUser({
 ## 5. Модель данных (MongoDB)
 
 ### `links`
-`{ _id, url, group, status, reserved_by, reserved_at, assignment_id, used_at, created_at }`
-Статусы: `available | reserved | used | dead`; уникальный `url`.
-`group` — название группы ссылок (legacy-записи мигрируют в `Основная`).
+`{ _id, url, group, kind, status, reserved_by, reserved_at, assignment_id, used_at, created_at }`
+Статусы: `available | reserved | used | dead`; уникальность — пара `(url, kind)`.
+- `kind=post` — пул для публикации постов (`wall.post`);
+- `kind=comment` — пул для комментариев под последним постом стены (`wall.createComment`);
+- legacy-записи мигрируют в `group=Основная`, `kind=post`.
 
 ### `link_groups`
 `{ _id: <название>, active, created_at }`
 - `active=true` — группу использует claim/воркер; `false` — ссылки группы не выдаются.
 - Группа создаётся автоматически при добавлении/импорте ссылок; пустые группы можно создавать через API.
-- Если ссылка не попала ни в одну активную группу — она не будет опубликована.
+- Группы общие для обоих пулов; API отдаёт счётчики `post_*` и `comment_*`.
+- Если ссылка не попала ни в одну активную группу — она не будет обработана.
 
 ### `contents`
 `{ _id, kind, text?, filename?, mime?, storage_path?, hash, status, reserved_by, reserved_at, assignment_id, used_at, created_at }`
@@ -265,7 +269,8 @@ db.createUser({
 `joined=true` — браузерный воркер реально нажал «Подписаться»; `false` — страница уже показывала «Вы подписаны».
 
 ### `settings`
-Один документ `{ _id: "global", reset_after_secs, worker_running, content_shared_migrated, updated_at }`.
+Один документ `{ _id: "global", reset_after_secs, worker_running, work_mode, content_shared_migrated, updated_at }`.
+`work_mode`: `posts | comments | both` — какие пулы ссылок обрабатывать.
 
 ### `revoked_tokens`
 `{ _id, token_hash, expires_at, revoked_at }` — отзыв админских JWT, TTL-индекс.
@@ -282,11 +287,14 @@ POST /api/agent/claim (или напрямую из серверного вор�
   ├─ in_flight >= MAX_IN_FLIGHT_PER_MACHINE -> 204
   ├─ daily_completed + in_flight >= DAILY_POST_LIMIT -> 204
   ├─ атомарно резервируется одна available-ссылка из активной группы
+  │    и нужного пула (work_mode: posts/comments/both)
   ├─ выбирается общий контент (не резервируется)
   ├─ если контента нет -> ссылка освобождается, 204
-  ├─ insert assignment (lease_expires_at)
+  ├─ insert assignment (lease_expires_at, link_kind)
   └─ machine: online, last_seen, current_assignment_id, push recent_content_ids
 ```
+
+`ClaimResponse` содержит `kind` (`post`/`comment`), поэтому и серверный воркер, и внешний агент знают, что делать со ссылкой.
 
 Выбор контента (`pick_content`):
 
@@ -309,18 +317,22 @@ POST /api/agent/claim (или напрямую из серверного вор�
 ### Постинг
 
 1. `utils.resolveScreenName` (или числовой id / `club`/`public`).
-2. Если сообщество:
-   - `groups.getById` (`is_admin`, `is_member`, `can_post`);
-   - `groups.isMember` / `groups.join`;
-   - если членство не подтвердилось — join-request и ожидание браузерной подписки (`refresher joins`);
-   - пауза `JOIN_POST_*`;
-   - `from_group=1` только при `is_admin=true`, иначе `from_group=0` (на открытой стене — прямой пост, иначе VK отправит в «Предложенные»);
+2. Если `kind=comment` (пул комментариев):
+   - для сообщества `groups.getById` используется только чтобы понять `is_admin` (`from_group`);
+   - медиа загружается один раз: фото `photos.getWallUploadServer` → upload → `photos.saveWallPhoto`, видео `video.save` → upload;
+   - `wall.get(owner_id, count=10)`; закреплённые (`is_pinned=1`) пропускаются, выбирается пост с максимальным `date`;
+   - если постов нет — assignment фейлится;
+   - `wall.createComment(owner_id, post_id, message, attachments, from_group?)`;
+   - `wall.post` **не** вызывается.
+3. Если `kind=post` (пул постов):
+   - для сообщества: `groups.isMember` / `groups.join`, при необходимости браузерная подписка (`refresher joins`), пауза `JOIN_POST_*`;
+   - `from_group=1` только при `is_admin=true`;
    - при `GROUP_POST_REQUIRE_PERMISSION=true` и `can_post=0` пост не создаётся;
-   - после успешного поста `groups.leave`, если `joined=true` и `LEAVE_GROUP_AFTER_POST=true`.
-3. Текст: `wall.post(owner_id, message, ...)`; пустой `message` не передаётся.
-4. Фото: `photos.getWallUploadServer` → upload → `photos.saveWallPhoto` → `wall.post(attachments=photo{owner}_{id})`.
-5. Видео: `video.save` → upload `video_file` → `wall.post(attachments=video{owner}_{id})`.
-6. Ошибки VK (HTTP 200 с `error`) возвращаются строкой `VK error N: ...`; assignment фейлится.
+   - медиа загружается один раз;
+   - `wall.post(owner_id, message, attachments, from_group?)`;
+   - после успешного поста `groups.leave`, если подписались в этом задании и `LEAVE_GROUP_AFTER_POST=true`.
+4. Ошибки VK (HTTP 200 с `error`) возвращаются строкой `VK error N: ...`; assignment фейлится.
+5. Результат: для поста — `owner_id`, `post_id`, `url`; для комментария — `owner_id`, `post_id`, `comment_id`, `url`.
 
 ---
 
@@ -330,6 +342,7 @@ POST /api/agent/claim (или напрямую из серверного вор�
 
 - Работает внутри `swarm-server`.
 - Стартует **остановленным**; запуск/остановка — в UI (`/api/worker/start|stop`), состояние в `settings.worker_running`.
+- Режим работы — `posts`, `comments` или `both` (`settings.work_mode`, UI-селектор рядом с «Запустить», API `POST /api/worker/mode`). Режим общий для серверного воркера и агентов.
 - После нажатия «Запустить» **первый запущенный аккаунт** идёт без задержки; остальные — со случайной паузой `WORKER_MIN_DELAY_SECS…WORKER_MAX_DELAY_SECS`.
 - `WORKER_MAX_CONCURRENT=1` — посты строго по одному; аккаунты выбираются в случайном порядке.
 - Постит с IP сервера.
@@ -340,7 +353,7 @@ POST /api/agent/claim (или напрямую из серверного вор�
 - `crates/agent`, один процесс = один аккаунт (`VK_ACCESS_TOKEN`).
 - Аутентификация в панели — точное совпадение `access_token` (plaintext).
 - Полезен, если аккаунтам нужны разные IP.
-- Не поддерживает видео.
+- Уважает общий `work_mode`; комментарии поддерживает, видео — нет.
 - Запуск: `cargo run -p swarm-agent` или `./run-agent.sh`.
 
 ---
@@ -442,10 +455,10 @@ DISPLAY=:99 HEADLESS=false node src/main.js login goboblin
 
 ## 9. UI
 
-- **Обзор** — статистика пулов, аккаунты online/offline, старт/стоп воркера, последние задания, колонка «Пост» (ссылка на VK), экспорт CSV (последние 500 заданий), «Очистить историю» (удаляет завершённые задания; посты в VK остаются), переход в «Запуски».
+- **Обзор** — статистика пулов, аккаунты online/offline, выбор режима (только посты / только комментарии / оба), старт/стоп воркера, последние задания, колонка «Пост» (ссылка на VK-пост или комментарий), экспорт CSV (последние 500 заданий), «Очистить историю» (удаляет завершённые задания; посты в VK остаются), переход в «Запуски».
 - **VK аккаунты** — добавление/замена токена (срок жизни в часах; 0 = бессрочно), статус, `сегодня X/20`, дата истечения.
 - **Запуски** — живой in-memory лог (INFO/WARN/ERROR, последние 1000 записей, обновление 2 с), старт/стоп, фильтр «только ошибки».
-- **Ссылки / Контент** — пулы; ссылки делятся на группы: группа указывается при добавлении/импорте, чекбоксы групп включают/выключают их для воркера, кнопка `×` удаляет группу вместе со всеми её ссылками; контент: текст необязателен, фото/видео, `Исключить`/`Вернуть в пул`.
+- **Ссылки / Контент** — два пула ссылок: `Посты` (`wall.post`) и `Комментарии` (`wall.createComment` под последним незакреплённым постом); пул и группа указываются при добавлении/импорте, чекбоксы групп включают/выключают их для воркера, кнопка `×` удаляет группу вместе со всеми её ссылками; контент: текст необязателен, фото/видео, `Исключить`/`Вернуть в пул`.
 - **Настройки** — `RESET_AFTER_SECS` (только для ссылок).
 
 Логи на странице «Запуски» **не persist**: при пересоздании контейнера буфер очищается. Полный stdout — в `docker compose logs`.
@@ -467,8 +480,8 @@ DISPLAY=:99 HEADLESS=false node src/main.js login goboblin
 | Метод | Путь |
 |---|---|
 | GET | `/api/me` |
-| GET/POST | `/api/links` (POST принимает `group`) |
-| POST | `/api/links/import` (принимает `group`) |
+| GET/POST | `/api/links` (POST принимает `group`, `kind`; GET фильтрует `?group=&kind=`) |
+| POST | `/api/links/import` (принимает `group`, `kind`) |
 | POST | `/api/links/bulk-status` |
 | GET/POST/PATCH/DELETE | `/api/link-groups` (список, создание, `{ name, active }`, удаление группы со ссылками) |
 | PATCH/DELETE | `/api/links/{id}` |
@@ -488,9 +501,10 @@ DISPLAY=:99 HEADLESS=false node src/main.js login goboblin
 | GET | `/api/join-requests?status=pending` |
 | POST | `/api/join-requests/{id}/complete` |
 | GET | `/api/stats` |
-| GET | `/api/worker` |
+| GET | `/api/worker` (`{ running, mode }`) |
 | POST | `/api/worker/start` |
 | POST | `/api/worker/stop` |
+| POST | `/api/worker/mode` (`{ mode: posts\|comments\|both }`) |
 | GET | `/api/logs?after=ID&limit=N` |
 | GET/PUT | `/api/settings` |
 
@@ -524,13 +538,25 @@ curl -X POST http://localhost:8080/api/machines \
 ### Обновить токен
 UI «Заменить токен» или `POST /api/machines/{id}/rotate` с `{access_token, expires_in, vk_user_id?, screen_name?}`. После ротации статус `offline`, воркер подхватит на следующем цикле.
 
-### Добавить ссылки в группу
-UI → Ссылки: укажите группу в поле рядом с URL (или в Bulk), затем отметьте нужные группы чекбоксами — только они будут использоваться воркером. Через API:
+### Добавить ссылки в пул и группу
+UI → Ссылки: выберите пул (`Посты` / `Комментарии`), укажите группу, затем отметьте нужные группы чекбоксами — только они будут использоваться воркером. Через API:
 ```bash
 curl -X POST http://localhost:8080/api/links/import \
   -H "Authorization: Bearer $ADMIN_JWT" \
   -H 'content-type: application/json' \
-  -d '{"group":"Москва","urls":["https://vk.com/club1","https://vk.com/club2"]}'
+  -d '{"group":"Москва","kind":"post","urls":["https://vk.com/club1","https://vk.com/club2"]}'
+
+curl -X POST http://localhost:8080/api/links/import \
+  -H "Authorization: Bearer $ADMIN_JWT" \
+  -H 'content-type: application/json' \
+  -d '{"group":"Москва","kind":"comment","urls":["https://vk.com/club1"]}'
+```
+Выбрать режим работы воркера:
+```bash
+curl -X POST http://localhost:8080/api/worker/mode \
+  -H "Authorization: Bearer $ADMIN_JWT" \
+  -H 'content-type: application/json' \
+  -d '{"mode":"both"}'
 ```
 Включить/выключить группу:
 ```bash

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, type LinkGroup, type LinkItem } from '$lib/api';
+  import { api, type LinkGroup, type LinkItem, type LinkKind } from '$lib/api';
   import { statusLabel } from '$lib/i18n';
 
   let links: LinkItem[] = [];
@@ -9,16 +9,21 @@
   let bulk = '';
   let linkGroup = '';
   let bulkGroup = '';
+  let linkKind: LinkKind = 'post';
+  let bulkKind: LinkKind = 'post';
   let filterGroup = '';
+  let filterKind: '' | LinkKind = '';
   let error = '';
   let busy = false;
   let groupBusy = '';
   let imported = '';
   let showBulk = false;
 
-  $: visibleLinks = filterGroup
-    ? links.filter((link) => link.group === filterGroup)
-    : links;
+  $: visibleLinks = links.filter(
+    (link) =>
+      (!filterKind || link.kind === filterKind) &&
+      (!filterGroup || link.group === filterGroup)
+  );
 
   async function load() {
     try {
@@ -40,7 +45,7 @@
     if (!url.trim()) return;
     busy = true;
     try {
-      await api.addLink(url.trim(), linkGroup.trim() || undefined);
+      await api.addLink(url.trim(), linkGroup.trim() || undefined, linkKind);
       url = '';
       imported = '';
       await load();
@@ -60,7 +65,7 @@
     busy = true;
     imported = '';
     try {
-      const result = await api.importLinks(urls, bulkGroup.trim() || undefined);
+      const result = await api.importLinks(urls, bulkGroup.trim() || undefined, bulkKind);
       imported = `Добавлено ${result.inserted}, пропущено ${result.skipped}.`;
       bulk = '';
       showBulk = false;
@@ -159,7 +164,8 @@
 
 <div class="card panel-card">
   <h2>
-    Ссылки ({visibleLinks.length}{filterGroup && visibleLinks.length !== links.length
+    Ссылки ({visibleLinks.length}{(filterGroup || filterKind) &&
+    visibleLinks.length !== links.length
       ? ` из ${links.length}`
       : ''})
   </h2>
@@ -176,7 +182,7 @@
     {:else}
       <div class="group-list">
         {#each groups as group}
-          <div class="group-item" title={`Доступно ${group.available} из ${group.total}`}>
+          <div class="group-item" title={`Всего ${group.total}: посты ${group.post_total}, комментарии ${group.comment_total}`}>
             <label class="group-check">
               <input
                 type="checkbox"
@@ -186,8 +192,12 @@
               />
               <span class="mono truncate">{group.name}</span>
             </label>
-            <span class="badge available">{group.available}</span>
-            <span class="muted">/ {group.total}</span>
+            <span class="badge available" title="Посты: доступно из всего">
+              П {group.post_available}/{group.post_total}
+            </span>
+            <span class="badge used" title="Комментарии: доступно из всего">
+              К {group.comment_available}/{group.comment_total}
+            </span>
             <button
               class="btn danger small group-delete"
               type="button"
@@ -239,6 +249,10 @@
         title="Группа ссылки"
         style="width:160px"
       />
+      <select bind:value={linkKind} title="Пул ссылки" style="width:150px">
+        <option value="post">Посты</option>
+        <option value="comment">Комментарии</option>
+      </select>
       <button class="btn" type="submit" disabled={busy}>Добавить</button>
       <button class="btn secondary" type="button" on:click={() => (showBulk = !showBulk)}>
         Bulk
@@ -266,6 +280,13 @@
           placeholder="Название группы"
         />
       </div>
+      <div class="field">
+        <label for="bulk-kind">Пул</label>
+        <select id="bulk-kind" bind:value={bulkKind}>
+          <option value="post">Посты</option>
+          <option value="comment">Комментарии</option>
+        </select>
+      </div>
       <button class="btn secondary" type="submit" disabled={busy}>Импортировать ссылки</button>
     </form>
   {/if}
@@ -274,7 +295,13 @@
     <div class="empty">Ссылок пока нет.</div>
   {:else}
     <div class="row" style="margin-top:10px">
-      <label for="link-group-filter" style="margin:0">Показать группу</label>
+      <label for="link-kind-filter" style="margin:0">Пул</label>
+      <select id="link-kind-filter" bind:value={filterKind} style="max-width:180px">
+        <option value="">Все пулы</option>
+        <option value="post">Посты</option>
+        <option value="comment">Комментарии</option>
+      </select>
+      <label for="link-group-filter" style="margin:0">Группа</label>
       <select id="link-group-filter" bind:value={filterGroup} style="max-width:220px">
         <option value="">Все группы</option>
         {#each groups as group}
@@ -286,6 +313,7 @@
       <table>
         <colgroup>
           <col />
+          <col style="width:120px" />
           <col style="width:140px" />
           <col style="width:100px" />
           <col style="width:150px" />
@@ -293,6 +321,7 @@
         <thead>
           <tr>
             <th>Ссылка</th>
+            <th>Пул</th>
             <th>Группа</th>
             <th>Статус</th>
             <th>Действия</th>
@@ -302,6 +331,7 @@
           {#each visibleLinks as link}
             <tr>
               <td class="truncate mono" title={link.url}>{link.url}</td>
+              <td>{link.kind === 'comment' ? 'комментарий' : 'пост'}</td>
               <td class="truncate" title={link.group}>{link.group}</td>
               <td><span class="badge {link.status}">{statusLabel(link.status)}</span></td>
               <td>
@@ -319,7 +349,7 @@
       </table>
     </div>
     {#if visibleLinks.length === 0}
-      <div class="empty">В этой группе ссылок нет.</div>
+      <div class="empty">В выбранном пуле/группе ссылок нет.</div>
     {/if}
   {/if}
 </div>

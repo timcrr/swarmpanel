@@ -9,7 +9,7 @@ use mongodb::{
 use swarm_shared::{ClaimResponse, ContentPayload, ImageAttachment, VideoAttachment};
 
 use crate::auth::MachineAuth;
-use crate::models::{Assignment, Content, LinkGroup, Machine};
+use crate::models::{Assignment, Content, LinkGroup, Machine, DEFAULT_LINK_KIND};
 use crate::state::{AppState, SharedState};
 
 fn now_string() -> String {
@@ -99,6 +99,7 @@ fn claim_payload(assignment: &Assignment, content: &Content) -> ClaimResponse {
         assignment_id: assignment.id.to_hex(),
         link_id: assignment.link_id.to_hex(),
         url: assignment.link_url.clone(),
+        kind: assignment.link_kind.clone(),
         method: None,
         content: content_payload,
     }
@@ -262,6 +263,16 @@ pub async fn claim(
     if !groups.is_empty() {
         link_filter.insert("group", doc! { "$in": active_groups });
     }
+    let work_mode = state.work_mode.read().unwrap().clone();
+    match work_mode.as_str() {
+        "posts" => {
+            link_filter.insert("kind", DEFAULT_LINK_KIND);
+        }
+        "comments" => {
+            link_filter.insert("kind", "comment");
+        }
+        _ => {}
+    }
 
     let link = state
         .links
@@ -304,6 +315,7 @@ pub async fn claim(
         machine_name: machine.machine_name.clone(),
         link_id: link.id,
         link_url: link.url.clone(),
+        link_kind: link.kind.clone(),
         content_id: content.id,
         content_kind: content_kind(&content),
         content_preview: preview(&content),

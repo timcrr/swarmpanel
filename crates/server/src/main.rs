@@ -97,6 +97,7 @@ fn router(state: SharedState) -> Router {
         .route("/worker", get(routes_admin::get_worker))
         .route("/worker/start", post(routes_admin::start_worker))
         .route("/worker/stop", post(routes_admin::stop_worker))
+        .route("/worker/mode", post(routes_admin::set_worker_mode))
         .route("/logs", get(routes_admin::get_logs))
         .route(
             "/settings",

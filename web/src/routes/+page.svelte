@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, type AssignmentItem, type Stats } from '$lib/api';
+  import { api, type AssignmentItem, type Stats, type WorkMode } from '$lib/api';
   import LinksPanel from '$lib/LinksPanel.svelte';
   import ContentPanel from '$lib/ContentPanel.svelte';
   import { contentKindLabel, formatDate, statusLabel } from '$lib/i18n';
@@ -9,6 +9,8 @@
   let assignments: AssignmentItem[] = [];
   let workerRunning = false;
   let workerBusy = false;
+  let workMode: WorkMode = 'both';
+  let modeBusy = false;
   let error = '';
   let timer: ReturnType<typeof setInterval>;
 
@@ -18,6 +20,7 @@
       stats = s;
       assignments = a;
       workerRunning = w.running;
+      workMode = w.mode;
       error = '';
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -34,6 +37,20 @@
       alert(e instanceof Error ? e.message : String(e));
     } finally {
       workerBusy = false;
+    }
+  }
+
+  async function changeMode() {
+    modeBusy = true;
+    try {
+      const status = await api.setWorkerMode(workMode);
+      workMode = status.mode;
+      workerRunning = status.running;
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+      await load();
+    } finally {
+      modeBusy = false;
     }
   }
 
@@ -124,6 +141,17 @@
     </div>
   </div>
   <div class="row">
+    <select
+      bind:value={workMode}
+      on:change={changeMode}
+      disabled={modeBusy}
+      title="Что обрабатывать"
+      style="max-width:210px"
+    >
+      <option value="posts">Только посты</option>
+      <option value="comments">Только комментарии</option>
+      <option value="both">Посты и комментарии</option>
+    </select>
     <button
       class="btn {workerRunning ? 'danger' : ''}"
       on:click={toggleWorker}

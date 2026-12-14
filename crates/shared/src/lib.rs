@@ -1,11 +1,17 @@
 use serde::{Deserialize, Serialize};
 
+fn default_claim_kind() -> String {
+    "post".to_string()
+}
+
 /// Everything the panel hands to an agent when it claims work.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimResponse {
     pub assignment_id: String,
     pub link_id: String,
     pub url: String,
+    #[serde(default = "default_claim_kind")]
+    pub kind: String,
     #[serde(default)]
     pub method: Option<String>,
     pub content: ContentPayload,
@@ -59,6 +65,8 @@ pub struct ImportUrlsRequest {
     pub urls: Vec<String>,
     #[serde(default)]
     pub group: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -2,9 +2,14 @@ use mongodb::bson::oid::ObjectId;
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_LINK_GROUP: &str = "Основная";
+pub const DEFAULT_LINK_KIND: &str = "post";
 
 fn default_link_group() -> String {
     DEFAULT_LINK_GROUP.to_string()
+}
+
+fn default_link_kind() -> String {
+    DEFAULT_LINK_KIND.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -14,6 +19,8 @@ pub struct Link {
     pub url: String,
     #[serde(default = "default_link_group")]
     pub group: String,
+    #[serde(default = "default_link_kind")]
+    pub kind: String,
     pub status: String,
     #[serde(default)]
     pub reserved_by: Option<ObjectId>,
@@ -78,6 +85,8 @@ pub struct Settings {
     #[serde(default)]
     pub worker_running: Option<bool>,
     #[serde(default)]
+    pub work_mode: Option<String>,
+    #[serde(default)]
     pub content_shared_migrated: Option<bool>,
     pub updated_at: String,
 }
@@ -130,6 +139,8 @@ pub struct Assignment {
     pub machine_name: String,
     pub link_id: ObjectId,
     pub link_url: String,
+    #[serde(default = "default_link_kind")]
+    pub link_kind: String,
     pub content_id: ObjectId,
     pub content_kind: String,
     pub content_preview: String,

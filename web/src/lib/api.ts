@@ -78,10 +78,14 @@ export type Status =
   | 'expired'
   | 'cancelled';
 
+export type LinkKind = 'post' | 'comment';
+export type WorkMode = 'posts' | 'comments' | 'both';
+
 export interface LinkItem {
   _id: string;
   url: string;
   group: string;
+  kind: LinkKind;
   status: Status;
   created_at: string;
 }
@@ -94,6 +98,10 @@ export interface LinkGroup {
   reserved: number;
   used: number;
   dead: number;
+  post_total: number;
+  post_available: number;
+  comment_total: number;
+  comment_available: number;
   created_at?: string | null;
 }
 
@@ -147,6 +155,7 @@ export interface Stats {
 
 export interface WorkerStatus {
   running: boolean;
+  mode: WorkMode;
 }
 
 export interface LogEntry {
@@ -170,6 +179,11 @@ export const api = {
   workerStatus: () => request<WorkerStatus>('/api/worker'),
   startWorker: () => request<WorkerStatus>('/api/worker/start', { method: 'POST' }),
   stopWorker: () => request<WorkerStatus>('/api/worker/stop', { method: 'POST' }),
+  setWorkerMode: (mode: WorkMode) =>
+    request<WorkerStatus>('/api/worker/mode', {
+      method: 'POST',
+      body: JSON.stringify({ mode })
+    }),
   logs: (after: number, limit = 300) =>
     request<{ entries: LogEntry[] }>(`/api/logs?after=${after}&limit=${limit}`),
 
@@ -191,20 +205,24 @@ export const api = {
       method: 'DELETE',
       body: JSON.stringify({ name })
     }),
-  addLink: (url: string, group?: string) =>
+  addLink: (url: string, group?: string, kind?: LinkKind) =>
     request<LinkItem>('/api/links', {
       method: 'POST',
-      body: JSON.stringify({ url, ...(group ? { group } : {}) })
+      body: JSON.stringify({ url, ...(group ? { group } : {}), ...(kind ? { kind } : {}) })
     }),
-  importLinks: (urls: string[], group?: string) =>
+  importLinks: (urls: string[], group?: string, kind?: LinkKind) =>
     request<{ inserted: number; skipped: number }>('/api/links/import', {
       method: 'POST',
-      body: JSON.stringify({ urls, ...(group ? { group } : {}) })
+      body: JSON.stringify({
+        urls,
+        ...(group ? { group } : {}),
+        ...(kind ? { kind } : {})
+      })
     }),
-  updateLink: (id: string, url: string, group?: string) =>
+  updateLink: (id: string, url: string, group?: string, kind?: LinkKind) =>
     request<LinkItem>(`/api/links/${id}`, {
       method: 'PATCH',
-      body: JSON.stringify({ url, ...(group ? { group } : {}) })
+      body: JSON.stringify({ url, ...(group ? { group } : {}), ...(kind ? { kind } : {}) })
     }),
   deleteLink: (id: string) => request<null>(`/api/links/${id}`, { method: 'DELETE' }),
 

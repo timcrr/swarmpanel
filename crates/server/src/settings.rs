@@ -6,6 +6,16 @@ use crate::models::Settings;
 use crate::state::SharedState;
 
 const SETTINGS_ID: &str = "global";
+const DEFAULT_WORK_MODE: &str = "both";
+
+pub fn normalize_work_mode(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "posts" | "post" => Some("posts"),
+        "comments" | "comment" => Some("comments"),
+        "both" | "all" => Some("both"),
+        _ => None,
+    }
+}
 
 pub async fn load_or_init(state: &SharedState) -> anyhow::Result<()> {
     let existing = state.settings.find_one(doc! { "_id": SETTINGS_ID }).await?;
@@ -17,6 +27,7 @@ pub async fn load_or_init(state: &SharedState) -> anyhow::Result<()> {
                 id: SETTINGS_ID.to_string(),
                 reset_after_secs: state.cfg.reset_after_secs_default,
                 worker_running: Some(state.cfg.worker_autostart),
+                work_mode: Some(DEFAULT_WORK_MODE.to_string()),
                 content_shared_migrated: Some(true),
                 updated_at: chrono::Utc::now().to_rfc3339(),
             };
@@ -28,6 +39,22 @@ pub async fn load_or_init(state: &SharedState) -> anyhow::Result<()> {
     state
         .reset_after_secs
         .store(settings.reset_after_secs, Ordering::Relaxed);
+
+    let work_mode = settings
+        .work_mode
+        .as_deref()
+        .and_then(normalize_work_mode)
+        .unwrap_or(DEFAULT_WORK_MODE);
+    *state.work_mode.write().unwrap() = work_mode.to_string();
+    if settings.work_mode.as_deref() != Some(work_mode) {
+        state
+            .settings
+            .update_one(
+                doc! { "_id": SETTINGS_ID },
+                doc! { "$set": { "work_mode": work_mode } },
+            )
+            .await?;
+    }
 
     if settings.content_shared_migrated != Some(true) {
         // Content is now shared between accounts and is never reserved or
@@ -115,4 +142,25 @@ pub async fn update_worker_running(state: &SharedState, running: bool) -> anyhow
 
 pub fn worker_running(state: &SharedState) -> bool {
     state.worker_running.load(Ordering::Relaxed)
+}
+
+pub fn current_work_mode(state: &SharedState) -> String {
+    state.work_mode.read().unwrap().clone()
+}
+
+pub async fn update_work_mode(state: &SharedState, mode: &str) -> anyhow::Result<String> {
+    let mode = normalize_work_mode(mode).unwrap_or(DEFAULT_WORK_MODE);
+    let updated_at = chrono::Utc::now().to_rfc3339();
+    state
+        .settings
+        .update_one(
+            doc! { "_id": SETTINGS_ID },
+            doc! { "$set": { "work_mode": mode, "updated_at": updated_at } },
+        )
+        .upsert(true)
+        .await?;
+    *state.work_mode.write().unwrap() = mode.to_string();
+    tracing::info!(mode, "worker work mode changed");
+    state.worker_notify.notify_waiters();
+    Ok(mode.to_string())
 }

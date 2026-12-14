@@ -536,6 +536,76 @@ async fn wall_post(
     }))
 }
 
+async fn latest_wall_post_id(
+    client: &Client,
+    cfg: &Config,
+    token: &str,
+    target: &Target,
+) -> Result<Option<i64>, String> {
+    let mut params = HashMap::new();
+    params.insert("owner_id".to_string(), target.owner_id.to_string());
+    params.insert("count".to_string(), "10".to_string());
+    let response = vk_call(client, cfg, token, "wall.get", params).await?;
+    Ok(response
+        .get("items")
+        .and_then(|items| items.as_array())
+        .and_then(|items| {
+            items
+                .iter()
+                .filter(|post| {
+                    post.get("is_pinned")
+                        .and_then(|value| value.as_i64())
+                        .unwrap_or(0)
+                        != 1
+                })
+                .max_by_key(|post| {
+                    post.get("date")
+                        .and_then(|value| value.as_i64())
+                        .unwrap_or(0)
+                })
+                .and_then(|post| post.get("id"))
+                .and_then(|id| id.as_i64())
+        }))
+}
+
+async fn wall_create_comment(
+    client: &Client,
+    cfg: &Config,
+    token: &str,
+    target: &Target,
+    post_id: i64,
+    message: Option<&str>,
+    attachments: Option<&str>,
+    post_as_group: bool,
+) -> Result<Value, String> {
+    let mut params = HashMap::new();
+    params.insert("owner_id".to_string(), target.owner_id.to_string());
+    params.insert("post_id".to_string(), post_id.to_string());
+    if let Some(message) = message.filter(|value| !value.trim().is_empty()) {
+        params.insert("message".to_string(), message.to_string());
+    }
+    if let Some(attachments) = attachments {
+        params.insert("attachments".to_string(), attachments.to_string());
+    }
+    if target.is_group && post_as_group {
+        params.insert("from_group".to_string(), "1".to_string());
+    }
+
+    let response = vk_call(client, cfg, token, "wall.createComment", params).await?;
+    let comment_id = response.get("comment_id").cloned().unwrap_or(Value::Null);
+    Ok(json!({
+        "owner_id": target.owner_id,
+        "post_id": post_id,
+        "comment_id": comment_id,
+        "url": format!(
+            "https://vk.com/wall{}_{}?reply={}",
+            target.owner_id,
+            post_id,
+            comment_id.as_i64().unwrap_or_default()
+        ),
+    }))
+}
+
 async fn leave_group(
     client: &Client,
     cfg: &Config,
@@ -844,6 +914,45 @@ fn join_post_delay_secs(cfg: &Config) -> u64 {
     min + (nanos % span)
 }
 
+async fn prepare_content<'a>(
+    state: &AppState,
+    client: &Client,
+    cfg: &Config,
+    token: &str,
+    target: &Target,
+    claim: &'a ClaimResponse,
+) -> Result<(&'a str, Option<String>), String> {
+    match &claim.content {
+        ContentPayload::Text {
+            id,
+            text,
+            image,
+            video,
+        } => {
+            let attachment = if let Some(video) = video {
+                Some(upload_wall_video(state, client, cfg, token, target, id, video).await?)
+            } else if let Some(image) = image {
+                let bytes = load_media(state, id).await?;
+                Some(
+                    upload_wall_photo(
+                        client,
+                        cfg,
+                        token,
+                        target,
+                        bytes,
+                        image.filename.as_deref(),
+                        &image.mime,
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
+            Ok((text.as_str(), attachment))
+        }
+    }
+}
+
 pub async fn execute(
     state: &AppState,
     client: &Client,
@@ -856,8 +965,41 @@ pub async fn execute(
     tracing::info!(
         owner_id = target.owner_id,
         is_group = target.is_group,
+        kind = %claim.kind,
         "resolved VK target"
     );
+
+    if claim.kind == "comment" {
+        let (text, attachment) = prepare_content(state, client, cfg, token, &target, claim).await?;
+        let post_as_group = if target.is_group {
+            group_permissions(client, cfg, token, target.owner_id.abs())
+                .await
+                .map(|permissions| permissions.is_admin)
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        let post_id = latest_wall_post_id(client, cfg, token, &target)
+            .await?
+            .ok_or_else(|| "no posts on the wall to comment".to_string())?;
+        let comment = wall_create_comment(
+            client,
+            cfg,
+            token,
+            &target,
+            post_id,
+            Some(text),
+            attachment.as_deref(),
+            post_as_group,
+        )
+        .await?;
+        tracing::info!(
+            owner_id = target.owner_id,
+            post_id,
+            "commented the latest VK post"
+        );
+        return Ok(comment);
+    }
 
     let mut joined_now = false;
     let mut post_as_group = false;
@@ -914,53 +1056,17 @@ pub async fn execute(
         tracing::info!(group_id, post_as_group, "posting to VK community");
     }
 
-    let result = match &claim.content {
-        ContentPayload::Text {
-            id,
-            text,
-            image,
-            video,
-        } => {
-            if let Some(video) = video {
-                let attachment =
-                    upload_wall_video(state, client, cfg, token, &target, id, video).await?;
-                wall_post(
-                    client,
-                    cfg,
-                    token,
-                    &target,
-                    Some(text),
-                    Some(&attachment),
-                    post_as_group,
-                )
-                .await
-            } else if let Some(image) = image {
-                let bytes = load_media(state, id).await?;
-                let attachment = upload_wall_photo(
-                    client,
-                    cfg,
-                    token,
-                    &target,
-                    bytes,
-                    image.filename.as_deref(),
-                    &image.mime,
-                )
-                .await?;
-                wall_post(
-                    client,
-                    cfg,
-                    token,
-                    &target,
-                    Some(text),
-                    Some(&attachment),
-                    post_as_group,
-                )
-                .await
-            } else {
-                wall_post(client, cfg, token, &target, Some(text), None, post_as_group).await
-            }
-        }
-    }?;
+    let (text, attachment) = prepare_content(state, client, cfg, token, &target, claim).await?;
+    let result = wall_post(
+        client,
+        cfg,
+        token,
+        &target,
+        Some(text),
+        attachment.as_deref(),
+        post_as_group,
+    )
+    .await?;
 
     if target.is_group && joined_now && cfg.leave_group_after_post {
         let group_id = target.owner_id.abs();

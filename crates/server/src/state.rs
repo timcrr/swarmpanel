@@ -8,7 +8,7 @@ use mongodb::{bson::doc, Database};
 use crate::config::Config;
 use crate::models::{
     Assignment, Content, JoinRequest, Link, LinkGroup, Machine, RevokedToken, Settings,
-    DEFAULT_LINK_GROUP,
+    DEFAULT_LINK_GROUP, DEFAULT_LINK_KIND,
 };
 
 pub struct AppState {
@@ -23,6 +23,7 @@ pub struct AppState {
     pub revoked_tokens: mongodb::Collection<RevokedToken>,
     pub reset_after_secs: AtomicI64,
     pub worker_running: AtomicBool,
+    pub work_mode: std::sync::RwLock<String>,
     pub worker_start_seq: AtomicU64,
     pub worker_notify: tokio::sync::Notify,
 }
@@ -42,6 +43,7 @@ impl AppState {
             revoked_tokens: db.collection("revoked_tokens"),
             reset_after_secs: AtomicI64::new(0),
             worker_running: AtomicBool::new(cfg.worker_autostart),
+            work_mode: std::sync::RwLock::new("both".to_string()),
             worker_start_seq: AtomicU64::new(0),
             worker_notify: tokio::sync::Notify::new(),
             cfg,
@@ -59,7 +61,13 @@ pub async fn init_indexes(state: &AppState) -> anyhow::Result<()> {
             .build()
     };
 
-    state.links.create_index(unique(doc! { "url": 1 })).await?;
+    // The same wall may be used in both pools (post and comment), so the URL
+    // is unique only within its kind.
+    let _ = state.links.drop_index("url_1").await;
+    state
+        .links
+        .create_index(unique(doc! { "url": 1, "kind": 1 }))
+        .await?;
     state
         .links
         .create_index(IndexModel::builder().keys(doc! { "status": 1 }).build())
@@ -67,6 +75,10 @@ pub async fn init_indexes(state: &AppState) -> anyhow::Result<()> {
     state
         .links
         .create_index(IndexModel::builder().keys(doc! { "group": 1 }).build())
+        .await?;
+    state
+        .links
+        .create_index(IndexModel::builder().keys(doc! { "kind": 1 }).build())
         .await?;
     state
         .link_groups
@@ -80,6 +92,20 @@ pub async fn init_indexes(state: &AppState) -> anyhow::Result<()> {
         .update_many(
             doc! { "group": { "$exists": false } },
             doc! { "$set": { "group": DEFAULT_LINK_GROUP } },
+        )
+        .await?;
+    state
+        .links
+        .update_many(
+            doc! { "kind": { "$exists": false } },
+            doc! { "$set": { "kind": DEFAULT_LINK_KIND } },
+        )
+        .await?;
+    state
+        .assignments
+        .update_many(
+            doc! { "link_kind": { "$exists": false } },
+            doc! { "$set": { "link_kind": DEFAULT_LINK_KIND } },
         )
         .await?;
     state
