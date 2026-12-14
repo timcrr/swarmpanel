@@ -32,6 +32,7 @@ pub struct Config {
     pub join_browser_timeout_secs: u64,
     pub group_post_require_permission: bool,
     pub leave_group_after_post: bool,
+    pub comment_verify_delay_secs: u64,
 }
 
 impl Config {
@@ -155,6 +156,10 @@ impl Config {
                     )
                 })
                 .unwrap_or(true),
+            comment_verify_delay_secs: env::var("COMMENT_VERIFY_DELAY_SECS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(20),
         }
     }
 }

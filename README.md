@@ -177,6 +177,7 @@ db.createUser({
 | `JOIN_BROWSER_TIMEOUT_SECS` | `300` | Ожидание браузерной подписки; `0` — выключить fallback |
 | `GROUP_POST_REQUIRE_PERMISSION` | `false` | Не постить, если `can_post=0` |
 | `LEAVE_GROUP_AFTER_POST` | `true` | Отписываться после поста, если подписались в этом задании |
+| `COMMENT_VERIFY_DELAY_SECS` | `20` | После комментария подождать N секунд и проверить, что он не удалён; `0` — не проверять |
 | `RUST_LOG` | `info` | Уровень логов в stdout |
 
 ### Refresher
@@ -224,6 +225,7 @@ db.createUser({
 | `AGENT_CONCURRENCY` | `4` |
 | `REQUEST_TIMEOUT_SECS` | `30` |
 | `JOIN_POST_MIN_DELAY_SECS` / `JOIN_POST_MAX_DELAY_SECS` | `10` / `15` (агент; сервер — 20/30) |
+| `COMMENT_VERIFY_DELAY_SECS` | `20` — проверить, что комментарий не удалён |
 
 ---
 
@@ -310,7 +312,7 @@ POST /api/agent/claim (или напрямую из серверного вор�
 
 - `complete`: assignment `completed`; ссылка `used`; контент не меняется; `completed += 1`; daily counter += 1; сохраняется `post_url` из `result.url`.
 - `fail`: assignment `failed`; ссылка `available` (до 3 фейлов) или `dead`; контент не меняется.
-- **Комментарий невозможен** (у последнего поста `comments.can_post=0`, постов нет, VK 18/212, VK не вернул `comment_id`): ссылка сразу `dead`, assignment **удаляется** из истории, чтобы не висел как успешный/мусорный.
+- **Комментарий невозможен** (у последнего поста `comments.can_post=0`, постов нет, VK 18/212, VK не вернул `comment_id`, либо после `COMMENT_VERIFY_DELAY_SECS` комментарий уже удалён/скрыт): ссылка сразу `dead`, assignment **удаляется** из истории, чтобы не висел как успешный/мусорный.
 - **VK 214** (`access to the wall is closed`): ссылка сразу `dead` и **удаляется** из `links`; другие аккаунты её не возьмут.
 - `expire`/`release`: ссылка `available`, assignment `expired`/`cancelled`.
 - Reaper: истекает лизинги, возвращает `used` ссылки в пул через `RESET_AFTER_SECS`, очищает истёкшие VK-токены.
@@ -325,6 +327,7 @@ POST /api/agent/claim (или напрямую из серверного вор�
    - если постов нет или `comments.can_post=0` — ссылка `dead`, assignment удаляется из истории;
    - `wall.createComment(owner_id, post_id, message, attachments, from_group?)`;
    - требуется положительный `comment_id` в ответе, иначе ошибка;
+   - если `COMMENT_VERIFY_DELAY_SECS>0`, подождать N секунд и проверить через `wall.getComments`, что комментарий ещё виден; если он удалён/скрыт — ссылка `dead`, assignment удаляется;
    - `wall.post` **не** вызывается.
 3. Если `kind=post` (пул постов):
    - для сообщества: `groups.isMember` / `groups.join`, при необходимости браузерная подписка (`refresher joins`), пауза `JOIN_POST_*`;

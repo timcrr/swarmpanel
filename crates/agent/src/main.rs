@@ -25,6 +25,7 @@ struct Config {
     concurrency: usize,
     join_post_min_delay_secs: u64,
     join_post_max_delay_secs: u64,
+    comment_verify_delay_secs: u64,
 }
 
 impl Config {
@@ -64,6 +65,10 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(15),
+            comment_verify_delay_secs: env::var("COMMENT_VERIFY_DELAY_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(20),
         })
     }
 }
@@ -409,6 +414,30 @@ async fn latest_wall_post(
         }))
 }
 
+async fn comment_exists(
+    client: &Client,
+    cfg: &Config,
+    target: &Target,
+    post_id: i64,
+    comment_id: i64,
+) -> Result<bool, String> {
+    let mut params = HashMap::new();
+    params.insert("owner_id".to_string(), target.owner_id.to_string());
+    params.insert("post_id".to_string(), post_id.to_string());
+    params.insert("count".to_string(), "100".to_string());
+    params.insert("sort".to_string(), "1".to_string());
+    let response = vk_call(client, cfg, "wall.getComments", params).await?;
+    Ok(response
+        .get("items")
+        .and_then(|items| items.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .any(|comment| comment.get("id").and_then(|id| id.as_i64()) == Some(comment_id))
+        })
+        .unwrap_or(false))
+}
+
 async fn wall_create_comment(
     client: &Client,
     cfg: &Config,
@@ -603,9 +632,33 @@ async fn execute(client: &Client, cfg: &Config, claim: &ClaimResponse) -> Result
             attachment.as_deref(),
         )
         .await?;
+        let comment_id = comment
+            .get("comment_id")
+            .and_then(|value| value.as_i64())
+            .unwrap_or_default();
+        if cfg.comment_verify_delay_secs > 0 {
+            tokio::time::sleep(Duration::from_secs(cfg.comment_verify_delay_secs)).await;
+            match comment_exists(client, cfg, &target, latest.id, comment_id).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(
+                        "comment was not published (deleted or hidden after verification)"
+                            .to_string(),
+                    )
+                }
+                Err(error) => tracing::warn!(
+                    owner_id = target.owner_id,
+                    post_id = latest.id,
+                    comment_id,
+                    error = %error,
+                    "could not verify the comment; keeping it as published"
+                ),
+            }
+        }
         tracing::info!(
             owner_id = target.owner_id,
             post_id = latest.id,
+            comment_id,
             "commented the latest VK post"
         );
         return Ok(comment);
