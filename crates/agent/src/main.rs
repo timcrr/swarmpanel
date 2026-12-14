@@ -365,11 +365,16 @@ async fn wall_post(
     }))
 }
 
-async fn latest_wall_post_id(
+struct LatestWallPost {
+    id: i64,
+    can_comment: bool,
+}
+
+async fn latest_wall_post(
     client: &Client,
     cfg: &Config,
     target: &Target,
-) -> Result<Option<i64>, String> {
+) -> Result<Option<LatestWallPost>, String> {
     let mut params = HashMap::new();
     params.insert("owner_id".to_string(), target.owner_id.to_string());
     params.insert("count".to_string(), "10".to_string());
@@ -391,8 +396,16 @@ async fn latest_wall_post_id(
                         .and_then(|value| value.as_i64())
                         .unwrap_or(0)
                 })
-                .and_then(|post| post.get("id"))
-                .and_then(|id| id.as_i64())
+                .and_then(|post| {
+                    let id = post.get("id").and_then(|value| value.as_i64())?;
+                    let can_comment = post
+                        .get("comments")
+                        .and_then(|comments| comments.get("can_post"))
+                        .and_then(|value| value.as_i64())
+                        .map(|value| value != 0)
+                        .unwrap_or(true);
+                    Some(LatestWallPost { id, can_comment })
+                })
         }))
 }
 
@@ -418,16 +431,28 @@ async fn wall_create_comment(
     }
 
     let response = vk_call(client, cfg, "wall.createComment", params).await?;
-    let comment_id = response.get("comment_id").cloned().unwrap_or(Value::Null);
+    let comment_id = response
+        .get("comment_id")
+        .cloned()
+        .unwrap_or_else(|| response.clone());
+    let comment_id_value = comment_id
+        .as_i64()
+        .or_else(|| comment_id.as_str().and_then(|value| value.parse().ok()))
+        .unwrap_or(0);
+    if comment_id_value <= 0 {
+        return Err(
+            "VK did not return a valid comment id; the comment was not published".to_string(),
+        );
+    }
     Ok(json!({
         "owner_id": target.owner_id,
         "post_id": post_id,
-        "comment_id": comment_id,
+        "comment_id": comment_id_value,
         "url": format!(
             "https://vk.com/wall{}_{}?reply={}",
             target.owner_id,
             post_id,
-            comment_id.as_i64().unwrap_or_default()
+            comment_id_value
         ),
     }))
 }
@@ -563,21 +588,24 @@ async fn execute(client: &Client, cfg: &Config, claim: &ClaimResponse) -> Result
 
     if claim.kind == "comment" {
         let (text, attachment) = prepare_content(client, cfg, &target, claim).await?;
-        let post_id = latest_wall_post_id(client, cfg, &target)
+        let latest = latest_wall_post(client, cfg, &target)
             .await?
             .ok_or_else(|| "no posts on the wall to comment".to_string())?;
+        if !latest.can_comment {
+            return Err("comments are disabled on the latest post".to_string());
+        }
         let comment = wall_create_comment(
             client,
             cfg,
             &target,
-            post_id,
+            latest.id,
             Some(text),
             attachment.as_deref(),
         )
         .await?;
         tracing::info!(
             owner_id = target.owner_id,
-            post_id,
+            post_id = latest.id,
             "commented the latest VK post"
         );
         return Ok(comment);

@@ -310,6 +310,7 @@ POST /api/agent/claim (или напрямую из серверного вор�
 
 - `complete`: assignment `completed`; ссылка `used`; контент не меняется; `completed += 1`; daily counter += 1; сохраняется `post_url` из `result.url`.
 - `fail`: assignment `failed`; ссылка `available` (до 3 фейлов) или `dead`; контент не меняется.
+- **Комментарий невозможен** (у последнего поста `comments.can_post=0`, постов нет, VK 18/212, VK не вернул `comment_id`): ссылка сразу `dead`, assignment **удаляется** из истории, чтобы не висел как успешный/мусорный.
 - **VK 214** (`access to the wall is closed`): ссылка сразу `dead` и **удаляется** из `links`; другие аккаунты её не возьмут.
 - `expire`/`release`: ссылка `available`, assignment `expired`/`cancelled`.
 - Reaper: истекает лизинги, возвращает `used` ссылки в пул через `RESET_AFTER_SECS`, очищает истёкшие VK-токены.
@@ -321,8 +322,9 @@ POST /api/agent/claim (или напрямую из серверного вор�
    - для сообщества `groups.getById` используется только чтобы понять `is_admin` (`from_group`);
    - медиа загружается один раз: фото `photos.getWallUploadServer` → upload → `photos.saveWallPhoto`, видео `video.save` → upload;
    - `wall.get(owner_id, count=10)`; закреплённые (`is_pinned=1`) пропускаются, выбирается пост с максимальным `date`;
-   - если постов нет — assignment фейлится;
+   - если постов нет или `comments.can_post=0` — ссылка `dead`, assignment удаляется из истории;
    - `wall.createComment(owner_id, post_id, message, attachments, from_group?)`;
+   - требуется положительный `comment_id` в ответе, иначе ошибка;
    - `wall.post` **не** вызывается.
 3. Если `kind=post` (пул постов):
    - для сообщества: `groups.isMember` / `groups.join`, при необходимости браузерная подписка (`refresher joins`), пауза `JOIN_POST_*`;

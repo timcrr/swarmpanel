@@ -25,6 +25,15 @@ fn is_wall_closed_error(error: &str) -> bool {
     lower.contains("vk error 214") || lower.contains("access to the wall is closed")
 }
 
+fn is_permanent_comment_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("comments are disabled")
+        || lower.contains("no posts on the wall to comment")
+        || lower.contains("comment was not published")
+        || lower.contains("vk error 18:")
+        || lower.contains("vk error 212:")
+}
+
 fn preview(content: &Content) -> String {
     let text = content.text.clone().unwrap_or_default();
     if text.trim().is_empty() {
@@ -510,6 +519,31 @@ pub async fn fail(
         return Ok(true);
     }
 
+    if assignment.link_kind == "comment" && is_permanent_comment_error(&error) {
+        release_link(state, &assignment, "dead").await?;
+        state
+            .machines
+            .update_one(
+                doc! { "_id": machine_id },
+                doc! {
+                    "$inc": { "failed": 1 },
+                    "$set": { "status": "online", "last_seen_at": now },
+                    "$unset": { "current_assignment_id": "" }
+                },
+            )
+            .await?;
+        state
+            .assignments
+            .delete_one(doc! { "_id": assignment_id, "machine_id": machine_id })
+            .await?;
+        tracing::info!(
+            link = %assignment.link_url,
+            error = %error,
+            "comment was not published; link marked dead and assignment removed from history"
+        );
+        return Ok(true);
+    }
+
     let wall_closed = is_wall_closed_error(&error);
     let failed_attempts = state
         .assignments
@@ -634,4 +668,32 @@ async fn reset_used_items(state: &AppState) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_permanent_comment_errors() {
+        assert!(is_permanent_comment_error(
+            "comments are disabled on the latest post"
+        ));
+        assert!(is_permanent_comment_error(
+            "no posts on the wall to comment"
+        ));
+        assert!(is_permanent_comment_error("VK error 212: access denied"));
+        assert!(is_permanent_comment_error(
+            "VK did not return a valid comment id; the comment was not published"
+        ));
+        assert!(!is_permanent_comment_error("VK request failed: timeout"));
+    }
+
+    #[test]
+    fn classifies_wall_closed_errors() {
+        assert!(is_wall_closed_error(
+            "VK error 214: access to the wall is closed"
+        ));
+        assert!(!is_wall_closed_error("VK error 212: access denied"));
+    }
 }
