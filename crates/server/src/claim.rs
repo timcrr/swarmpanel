@@ -238,6 +238,12 @@ pub async fn claim(
         })
         .await?;
     if in_flight as i64 >= state.cfg.max_in_flight.max(1) {
+        tracing::debug!(
+            machine = %machine.machine_name,
+            in_flight,
+            max = state.cfg.max_in_flight.max(1),
+            "claim skipped: in-flight limit reached"
+        );
         return Ok(None);
     }
 
@@ -270,7 +276,7 @@ pub async fn claim(
         .collect();
     let mut link_filter = doc! { "status": "available" };
     if !groups.is_empty() {
-        link_filter.insert("group", doc! { "$in": active_groups });
+        link_filter.insert("group", doc! { "$in": active_groups.clone() });
     }
     let work_mode = state.work_mode.read().unwrap().clone();
     match work_mode.as_str() {
@@ -301,6 +307,12 @@ pub async fn claim(
         .await?;
 
     let Some(link) = link else {
+        tracing::debug!(
+            machine = %machine.machine_name,
+            work_mode = %work_mode,
+            active_groups = ?active_groups,
+            "claim skipped: no available link for this work mode and active groups"
+        );
         return Ok(None);
     };
 
@@ -315,6 +327,11 @@ pub async fn claim(
                 },
             )
             .await?;
+        tracing::debug!(
+            machine = %machine.machine_name,
+            link = %link.url,
+            "claim skipped: no available content (link released back to pool)"
+        );
         return Ok(None);
     };
 

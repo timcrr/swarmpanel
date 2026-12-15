@@ -153,6 +153,10 @@ pub fn spawn(state: SharedState) {
                     .map(|expires| expires < now_bson)
                     .unwrap_or(false)
                 {
+                    tracing::debug!(
+                        machine = %machine.name,
+                        "worker skipped account: token expired"
+                    );
                     continue;
                 }
 
