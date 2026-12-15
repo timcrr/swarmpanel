@@ -30,6 +30,13 @@ fn next_rand() -> u64 {
     x
 }
 
+fn randomize_order<T>(items: &mut [T]) {
+    // `sort_by_cached_key` computes each key exactly once; using `next_rand()`
+    // in `sort_by_key` would generate a new key on every comparison and violate
+    // the total-order requirement of the sort implementation.
+    items.sort_by_cached_key(|_| next_rand());
+}
+
 fn random_delay(min_secs: u64, max_secs: u64) -> Duration {
     let min = min_secs;
     let max = max_secs.max(min);
@@ -123,7 +130,7 @@ pub fn spawn(state: SharedState) {
                     Vec::new()
                 }
             };
-            machines.sort_by_key(|_| next_rand());
+            randomize_order(&mut machines);
             let now_bson = mongodb::bson::DateTime::now();
 
             let ids: HashSet<ObjectId> = machines.iter().map(|m| m.id).collect();
@@ -336,5 +343,13 @@ mod tests {
     #[test]
     fn random_delay_handles_inverted_bounds() {
         assert_eq!(random_delay(60, 10).as_secs(), 60);
+    }
+
+    #[test]
+    fn randomize_order_keeps_all_items() {
+        let mut items: Vec<u32> = (0..200).collect();
+        randomize_order(&mut items);
+        items.sort();
+        assert_eq!(items, (0..200).collect::<Vec<_>>());
     }
 }
