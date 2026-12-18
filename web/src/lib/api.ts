@@ -278,7 +278,15 @@ export const api = {
       body: JSON.stringify({ reset_after_secs })
     }),
 
-  assignments: () => request<AssignmentItem[]>('/api/assignments'),
+  assignments: (options?: { limit?: number; excludeStatus?: string; all?: boolean }) => {
+    const params = new URLSearchParams();
+    if (options?.all) params.set('limit', '0');
+    else if (options?.limit !== undefined) params.set('limit', String(options.limit));
+    if (options?.excludeStatus) params.set('exclude_status', options.excludeStatus);
+    const query = params.toString();
+    return request<AssignmentItem[]>(`/api/assignments${query ? `?${query}` : ''}`);
+  },
+  allAssignments: () => request<AssignmentItem[]>('/api/assignments?limit=0'),
   clearAssignments: () =>
     request<{ deleted: number }>('/api/assignments', { method: 'DELETE' }),
   deleteAssignment: (id: string) =>

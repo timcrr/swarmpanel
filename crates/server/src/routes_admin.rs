@@ -1549,15 +1549,29 @@ pub async fn list_assignments(
     State(state): State<SharedState>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
-    let filter = match query.get("status") {
+    let mut filter = match query.get("status") {
         Some(status) if !status.is_empty() => doc! { "status": status },
         _ => doc! {},
     };
-    let assignments: Vec<Assignment> = state
+    if let Some(exclude) = query
+        .get("exclude_status")
+        .filter(|value| !value.is_empty())
+    {
+        filter.insert("status", doc! { "$ne": exclude });
+    }
+    let limit = query
+        .get("limit")
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(500)
+        .max(0);
+    let mut action = state
         .assignments
         .find(filter)
-        .sort(doc! { "created_at": -1 })
-        .limit(500)
+        .sort(doc! { "created_at": -1 });
+    if limit > 0 {
+        action = action.limit(limit);
+    }
+    let assignments: Vec<Assignment> = action
         .await
         .map_err(internal)?
         .try_collect()

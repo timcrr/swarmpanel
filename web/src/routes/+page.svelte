@@ -12,11 +12,16 @@
   let workMode: WorkMode = 'both';
   let modeBusy = false;
   let error = '';
+  let exporting = false;
   let timer: ReturnType<typeof setInterval>;
 
   async function load() {
     try {
-      const [s, a, w] = await Promise.all([api.stats(), api.assignments(), api.workerStatus()]);
+      const [s, a, w] = await Promise.all([
+        api.stats(),
+        api.assignments({ excludeStatus: 'failed' }),
+        api.workerStatus()
+      ]);
       stats = s;
       assignments = a;
       workerRunning = w.running;
@@ -99,28 +104,32 @@
     return `"${value.replace(/"/g, '""')}"`;
   }
 
-  function exportCsv() {
-    const rows = [
-      ['created_at', 'finished_at', 'machine', 'link', 'content', 'post_url']
-    ];
-    for (const assignment of assignments) {
-      rows.push([
-        assignment.created_at,
-        assignment.finished_at ?? '',
-        assignment.machine_name,
-        assignment.link_url,
-        assignment.content_preview,
-        postUrl(assignment) ?? ''
-      ]);
+  async function exportCsv() {
+    exporting = true;
+    try {
+      const all = await api.allAssignments();
+      const rows = [['machine', 'link', 'content', 'post_url']];
+      for (const assignment of all) {
+        rows.push([
+          assignment.machine_name,
+          assignment.link_url,
+          assignment.content_preview,
+          postUrl(assignment) ?? ''
+        ]);
+      }
+      const csv = rows.map((row) => row.map(csvCell).join(',')).join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `swarmpanel-posts-${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+    } finally {
+      exporting = false;
     }
-    const csv = rows.map((row) => row.map(csvCell).join(',')).join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `swarmpanel-posts-${new Date().toISOString().slice(0, 10)}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
   }
 
   onMount(() => {
@@ -160,7 +169,9 @@
       {workerBusy ? '…' : workerRunning ? 'Остановить' : 'Запустить'}
     </button>
     <button class="btn secondary" on:click={load}>Обновить</button>
-    <button class="btn secondary" on:click={exportCsv}>Экспорт CSV</button>
+    <button class="btn secondary" on:click={exportCsv} disabled={exporting}>
+      {exporting ? 'Экспорт…' : 'Экспорт CSV'}
+    </button>
     <button class="btn danger" on:click={clearHistory}>Очистить историю</button>
     <a class="btn secondary" href="/runs">Логи</a>
   </div>
