@@ -213,7 +213,7 @@
   });
 </script>
 
-<div class="card panel-card">
+<div class="card panel-card links-panel">
   <h2>
     Ссылки ({visibleLinks.length}{(filterGroup || filterKind) &&
     visibleLinks.length !== links.length

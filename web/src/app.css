@@ -182,6 +182,16 @@ h2 {
   overflow: hidden;
 }
 
+.links-panel {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.links-panel .panel-table {
+  flex: 1 0 220px;
+  min-height: 220px;
+}
+
 .panel-table {
   flex: 1;
   min-height: 0;
