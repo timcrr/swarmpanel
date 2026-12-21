@@ -107,7 +107,7 @@
   async function exportCsv() {
     exporting = true;
     try {
-      const all = await api.allAssignments();
+      const all = await api.exportAssignments();
       const rows = [['machine', 'link', 'content', 'post_url']];
       for (const assignment of all) {
         rows.push([

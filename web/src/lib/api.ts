@@ -286,7 +286,8 @@ export const api = {
     const query = params.toString();
     return request<AssignmentItem[]>(`/api/assignments${query ? `?${query}` : ''}`);
   },
-  allAssignments: () => request<AssignmentItem[]>('/api/assignments?limit=0'),
+  exportAssignments: () =>
+    request<AssignmentItem[]>('/api/assignments?status=completed&limit=0'),
   clearAssignments: () =>
     request<{ deleted: number }>('/api/assignments', { method: 'DELETE' }),
   deleteAssignment: (id: string) =>

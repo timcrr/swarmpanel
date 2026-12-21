@@ -11,13 +11,18 @@
   let bulkGroup = '';
   let linkKind: LinkKind = 'post';
   let bulkKind: LinkKind = 'post';
+  let fileKind: LinkKind = 'post';
+  let files: FileList | null = null;
+  let fileInput: HTMLInputElement;
   let filterGroup = '';
   let filterKind: '' | LinkKind = '';
   let error = '';
   let busy = false;
+  let fileBusy = false;
   let groupBusy = '';
   let imported = '';
   let showBulk = false;
+  let showFiles = false;
 
   $: visibleLinks = links.filter(
     (link) =>
@@ -74,6 +79,52 @@
       error = e instanceof Error ? e.message : String(e);
     } finally {
       busy = false;
+    }
+  }
+
+  async function importFiles() {
+    const selected = files ? Array.from(files) : [];
+    if (selected.length === 0) return;
+    fileBusy = true;
+    imported = '';
+    error = '';
+    let inserted = 0;
+    let skipped = 0;
+    let groups = 0;
+    let failed = 0;
+    let lastError = '';
+    try {
+      for (const file of selected) {
+        const text = await file.text();
+        const urls = Array.from(text.matchAll(/https?:\/\/[^\s<>"']+/gi), (match) =>
+          match[0].replace(/[.,;:)\]}]+$/, '')
+        ).filter(Boolean);
+        if (urls.length === 0) {
+          skipped += 1;
+          continue;
+        }
+        const group = file.name.replace(/\.[^.]+$/, '').trim();
+        try {
+          const result = await api.importLinks(urls, group || undefined, fileKind);
+          inserted += result.inserted;
+          skipped += result.skipped;
+          groups += 1;
+        } catch (e) {
+          failed += 1;
+          lastError = e instanceof Error ? e.message : String(e);
+        }
+      }
+      imported = `Файлов: ${selected.length}, групп: ${groups}, добавлено ${inserted}, пропущено ${skipped}${
+        failed ? `, ошибок ${failed}` : ''
+      }.`;
+      if (failed && lastError) error = lastError;
+      files = null;
+      if (fileInput) fileInput.value = '';
+      await load();
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      fileBusy = false;
     }
   }
 
@@ -257,6 +308,9 @@
       <button class="btn secondary" type="button" on:click={() => (showBulk = !showBulk)}>
         Bulk
       </button>
+      <button class="btn secondary" type="button" on:click={() => (showFiles = !showFiles)}>
+        Файлы
+      </button>
     </div>
   </form>
 
@@ -288,6 +342,35 @@
         </select>
       </div>
       <button class="btn secondary" type="submit" disabled={busy}>Импортировать ссылки</button>
+    </form>
+  {/if}
+
+  {#if showFiles}
+    <form on:submit|preventDefault={importFiles} style="margin-top:10px">
+      <div class="field">
+        <label for="link-files">Текстовые файлы со ссылками (.txt, .csv)</label>
+        <input
+          id="link-files"
+          type="file"
+          accept=".txt,.csv,text/plain,text/csv"
+          multiple
+          bind:this={fileInput}
+          bind:files
+        />
+      </div>
+      <div class="field">
+        <label for="file-kind">Пул</label>
+        <select id="file-kind" bind:value={fileKind}>
+          <option value="post">Посты</option>
+          <option value="comment">Комментарии</option>
+        </select>
+      </div>
+      <button class="btn secondary" type="submit" disabled={fileBusy || !files?.length}>
+        {fileBusy ? 'Загрузка…' : 'Импортировать из файлов'}
+      </button>
+      <div class="muted" style="font-size:12px;margin-top:6px">
+        Группа берётся из имени файла без расширения, ссылки — из его содержимого.
+      </div>
     </form>
   {/if}
 
