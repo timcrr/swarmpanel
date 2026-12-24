@@ -878,8 +878,16 @@ async fn browser_join_and_confirm(
     match group_membership_retry(ctx.client, ctx.cfg, ctx.token, group_id, user_id).await {
         Ok(true) => Ok(joined),
         Ok(false) => {
+            let online = ctx
+                .client
+                .head("http://cp.cloudflare.com/generate_204")
+                .timeout(std::time::Duration::from_secs(5))
+                .send()
+                .await
+                .is_ok();
             tracing::info!(
                 group_id,
+                online,
                 "browser page reports membership, but groups.isMember says no yet; continuing (VK lag or public page)"
             );
             Ok(joined)
